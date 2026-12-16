@@ -6,6 +6,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
 
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -14,6 +16,16 @@ use sha2::{Digest, Sha256};
 pub const ASSET_NAME: &str = "knitting-punch-cards-x86_64-linux";
 /// Release asset with the SHA-256 checksum of the binary (`sha256sum` format).
 pub const CHECKSUM_NAME: &str = "knitting-punch-cards-x86_64-linux.sha256";
+
+/// GitHub API: the latest release (not drafts or pre-releases).
+pub const LATEST_RELEASE_URL: &str =
+    "https://api.github.com/repos/flauschke/toyota-ks858-punch-cards/releases/latest";
+
+const USER_AGENT: &str = concat!("knitting-punch-cards/", env!("CARGO_PKG_VERSION"));
+const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// Largest binary we accept (the binary is about 30 MB; ureq's default limit is 10 MB).
+const MAX_BINARY: u64 = 200 * 1024 * 1024;
 
 /// `true` in release builds made by the release workflow (`KPC_UPDATER=1` at build time).
 pub fn enabled() -> bool {
@@ -75,6 +87,50 @@ pub fn find_update(release: &Release, current: &str) -> Option<Update> {
     })
 }
 
+/// Asks `api_url` for the latest release. `Ok(None)`: no newer release.
+pub fn check(api_url: &str, current: &str) -> Result<Option<Update>, String> {
+    let json = agent(CHECK_TIMEOUT)
+        .get(api_url)
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .map_err(|e| format!("update check failed: {e}"))?;
+    Ok(find_update(&parse_release(&json)?, current))
+}
+
+/// Downloads the checksum and the binary, verifies the binary, then replaces `exe` with it.
+/// `exe` is not touched unless the checksum matches.
+pub fn download_and_install(update: &Update, exe: &Path) -> Result<(), String> {
+    let agent = agent(DOWNLOAD_TIMEOUT);
+    let checksum = agent
+        .get(&update.checksum_url)
+        .call()
+        .and_then(|mut r| r.body_mut().read_to_string())
+        .map_err(|e| format!("download failed: {e}"))?;
+    let binary = agent
+        .get(&update.binary_url)
+        .call()
+        .and_then(|mut r| r.body_mut().with_config().limit(MAX_BINARY).read_to_vec())
+        .map_err(|e| format!("download failed: {e}"))?;
+    verify_checksum(&binary, &checksum, ASSET_NAME)?;
+    install_binary(&binary, exe)
+}
+
+/// Runs `job` on a new thread. The result arrives on the returned channel; then `wake` runs
+/// (the app passes a repaint request).
+pub fn spawn<T: Send + 'static>(
+    job: impl FnOnce() -> T + Send + 'static,
+    wake: impl FnOnce() + Send + 'static,
+) -> Receiver<T> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver may be gone (window closed); nothing to do then.
+        let _ = tx.send(job());
+        wake();
+    });
+    rx
+}
+
 /// Checks `bytes` against a `sha256sum` line `<hex>  <name>` (or `<hex> *<name>`).
 pub fn verify_checksum(bytes: &[u8], checksum_file: &str, asset_name: &str) -> Result<(), String> {
     let line = checksum_file
@@ -128,6 +184,14 @@ fn strip_deleted(path: PathBuf) -> PathBuf {
         Some(p) => PathBuf::from(p),
         None => path,
     }
+}
+
+fn agent(timeout: Duration) -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
 }
 
 fn write_executable(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -272,5 +336,125 @@ mod tests {
             strip_deleted("/home/u/.local/bin/app".into()),
             PathBuf::from("/home/u/.local/bin/app")
         );
+    }
+
+    /// A tiny HTTP server on 127.0.0.1 for the tests: answers each path from `routes`
+    /// (unknown path: 404). Returns the base URL.
+    fn serve(routes: Vec<(&'static str, u16, Vec<u8>)>) -> String {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = routes.len() + 2;
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(requests) {
+                let Ok(mut stream) = stream else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request_line = String::new();
+                if reader.read_line(&mut request_line).is_err() {
+                    continue;
+                }
+                // Read the headers up to the empty line.
+                let mut line = String::new();
+                while reader.read_line(&mut line).map(|n| n > 2).unwrap_or(false) {
+                    line.clear();
+                }
+                let path = request_line.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = routes
+                    .iter()
+                    .find(|(p, _, _)| *p == path)
+                    .map(|(_, s, b)| (*s, b.clone()))
+                    .unwrap_or((404, b"not found".to_vec()));
+                let head = format!(
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        base
+    }
+
+    fn release_json(base: &str, tag: &str) -> String {
+        format!(
+            r#"{{"tag_name":"{tag}","html_url":"{base}/page","assets":[
+            {{"name":"{ASSET_NAME}","browser_download_url":"{base}/bin"}},
+            {{"name":"{CHECKSUM_NAME}","browser_download_url":"{base}/sum"}}]}}"#
+        )
+    }
+
+    fn update_from(base: &str) -> Update {
+        Update {
+            version: semver::Version::new(9, 0, 0),
+            html_url: String::new(),
+            binary_url: format!("{base}/bin"),
+            checksum_url: format!("{base}/sum"),
+        }
+    }
+
+    #[test]
+    fn check_finds_a_newer_release() {
+        // `check` does not follow the asset URLs, so they need not point at the server.
+        let base = serve(vec![(
+            "/latest",
+            200,
+            release_json("http://unused", "v9.0.0").into_bytes(),
+        )]);
+        let update = check(&format!("{base}/latest"), "0.1.0").unwrap().unwrap();
+        assert_eq!(update.version, semver::Version::new(9, 0, 0));
+        let same = serve(vec![(
+            "/latest",
+            200,
+            release_json("http://unused", "v0.1.0").into_bytes(),
+        )]);
+        assert_eq!(check(&format!("{same}/latest"), "0.1.0"), Ok(None));
+    }
+
+    #[test]
+    fn check_http_error_is_an_error() {
+        let base = serve(vec![("/latest", 403, b"rate limit".to_vec())]);
+        assert!(check(&format!("{base}/latest"), "0.1.0").is_err());
+        let base = serve(vec![]);
+        assert!(check(&format!("{base}/latest"), "0.1.0").is_err()); // 404: no release yet
+    }
+
+    #[test]
+    fn download_installs_verified_binary() {
+        let body = b"new binary".to_vec();
+        let sum = format!("{}  {ASSET_NAME}\n", sha256_hex(&body));
+        let base = serve(vec![
+            ("/bin", 200, body.clone()),
+            ("/sum", 200, sum.into_bytes()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("app");
+        std::fs::write(&exe, b"old").unwrap();
+        download_and_install(&update_from(&base), &exe).unwrap();
+        assert_eq!(std::fs::read(&exe).unwrap(), body);
+    }
+
+    #[test]
+    fn bad_download_keeps_old_binary() {
+        let sum = format!("{}  {ASSET_NAME}\n", sha256_hex(b"the real binary"));
+        let base = serve(vec![
+            ("/bin", 200, b"the real bin".to_vec()),
+            ("/sum", 200, sum.into_bytes()),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("app");
+        std::fs::write(&exe, b"old").unwrap();
+        let err = download_and_install(&update_from(&base), &exe).unwrap_err();
+        assert!(err.contains("checksum"), "{err}");
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn spawn_sends_result_and_wakes() {
+        let (tx, woke) = std::sync::mpsc::channel();
+        let rx = spawn(|| 42, move || tx.send(()).unwrap());
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(42));
+        woke.recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
     }
 }
