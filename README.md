@@ -49,6 +49,17 @@ The binary is `target/release/knitting-punch-cards`.
 - **Sheet** sets the paper or mat size and with it the maximum number of rows.
 - **Settings…** holds all card dimensions. The defaults come from a real KS858 card. Check them
   with a test print before you cut your first card.
+- **Drag a file onto the window** to open it: a `.punch` pattern opens, a StichArt `.chart` is
+  imported.
+- **Unsaved changes:** the window title shows `*`. Before New, Open, Import, dropping a file or
+  closing the window, the app asks whether to save them.
+
+### Open .punch files by double-click
+
+In **Settings… → Desktop**, click **Open .punch files with this app** once. The app adds a menu
+entry, an icon and the `.punch` file type in `~/.local/share`, for the program file that is
+running (normally `~/.local/bin/knitting-punch-cards`). Then a double-click on a `.punch` file
+in the file manager opens it. If you move the program file, click the button again.
 
 ### Printing the PDF
 
@@ -62,9 +73,10 @@ on top against a light, to check the dimensions.
 
 ## Files
 
-- **Patterns** are plain text (`.txt`): one line per row, 12 characters, `X` = hole,
-  `.` = no hole. Lines that start with `# Note:` hold the notes for the PDF. Other lines that
-  start with `#` are comments. You can edit the files by hand.
+- **Patterns** are plain text files with the extension `.punch`: one line per row,
+  12 characters, `X` = hole, `.` = no hole. Lines that start with `# Note:` hold the notes for
+  the PDF. Other lines that start with `#` are comments. You can edit the files by hand. The app
+  still opens older pattern files that end in `.txt`.
 - **StichArt charts** (`.chart`) can be imported with "Import StichArt…". The background colour
   is "no hole", every other colour is a hole. The rows come onto the card as StichArt shows
   them: top row first, left column at the left.
@@ -74,7 +86,7 @@ on top against a light, to check the dimensions.
   - A chart that is too long for the sheet: the app offers the sheet formats on which it fits.
     The rows are never cut.
 
-  The app does not write `.chart` files: save the imported pattern as `.txt`.
+  The app does not write `.chart` files: save the imported pattern as `.punch`.
 - **Settings** are saved in `~/.config/knitting-punch-cards/settings.toml`.
 
 ## Development

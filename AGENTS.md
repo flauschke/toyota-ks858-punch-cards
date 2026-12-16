@@ -33,7 +33,7 @@ warnings and `cargo test` passes.
 |---|---|
 | `src/geometry.rs` | Card dimensions, hole positions, outline. Single source of truth for all geometry. |
 | `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status, sheets on which a pattern fits. |
-| `src/pattern.rs` | Pattern model and the plain-text pattern file format (notes as `# Note:` lines). |
+| `src/pattern.rs` | Pattern model and the plain-text pattern file format, extension `.punch` (notes as `# Note:` lines). |
 | `src/chart_file.rs` | Import of StichArt `.chart` files (Protocol Buffers, hand-written reader). |
 | `src/history.rs` | Undo/redo. |
 | `src/dxf_writer.rs` | ASCII DXF R12 export (hand-written, no DXF crate at runtime). |
@@ -44,7 +44,8 @@ warnings and `cargo test` passes.
 | `src/canvas.rs` | Screen transform and hit testing for the card view. |
 | `src/app.rs` | The eframe app: top bar, side panel, canvas, settings window. |
 | `src/updater.rs` | Updater: GitHub release check, download, checksum, atomic replace. No egui. Active only when built with `KPC_UPDATER=1`. |
-| `src/main.rs` | Starts the window. |
+| `src/desktop.rs` | Desktop integration: MIME type for `*.punch`, menu entry and icon in `~/.local/share`. No egui. |
+| `src/main.rs` | Starts the window; opens a file given as the first argument. |
 | `scripts/release.sh` | Tags the `Cargo.toml` version and pushes the tag (starts the release build). |
 | `.github/workflows/release.yml` | Release build on a `v*` tag: test, build on Ubuntu 22.04, publish binary + `.sha256`. |
 
@@ -53,7 +54,7 @@ warnings and `cargo test` passes.
 - **One geometry, everywhere.** The screen and every export use `geometry.rs`. Never compute a
   hole position or the outline a second time in another module. A small error in the row
   pitch adds up over many rows, and the card does not feed in the machine.
-- `geometry.rs`, `sheet.rs`, `pattern.rs`, `chart_file.rs`, `history.rs`, `updater.rs` and the `dxf_*`/`pdf_*` modules must not depend on
+- `geometry.rs`, `sheet.rs`, `pattern.rs`, `chart_file.rs`, `history.rs`, `updater.rs`, `desktop.rs` and the `dxf_*`/`pdf_*` modules must not depend on
   egui. Only `app.rs` and `canvas.rs` use egui.
 - Card coordinates: x across the card (0 = left long edge), y along the card (0 = top end
   edge, y goes down). DXF coordinates have y up: the writer flips y.
