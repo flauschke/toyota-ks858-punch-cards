@@ -70,7 +70,8 @@ warnings and `cargo test` passes.
 - Commit messages: `<type>: <short description>` (`feat`, `fix`, `chore`, `docs`, …), as in
   `git log`.
 - Do not commit `docs/superpowers/**` (design and plan documents). They stay untracked.
-- Never create a git tag or a release. The maintainer does this.
+- Version tags (`vX.Y.Z`) are allowed when a release makes sense. The tag must match `version` in
+  `Cargo.toml`.
 
 ## Language
 
