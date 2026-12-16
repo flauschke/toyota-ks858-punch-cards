@@ -298,7 +298,8 @@ impl PunchCardApp {
                         .range(0.0..=50.0)
                         .speed(0.1)
                         .max_decimals(1)
-                        .suffix(" mm"),
+                        .suffix(" mm")
+                        .update_while_editing(false),
                 );
                 ui.end_row();
 
@@ -306,14 +307,7 @@ impl PunchCardApp {
                 ui.label("Pattern rows");
                 let mut rows = self.pattern.len();
                 let upper = limit.max(rows);
-                if ui
-                    .add(
-                        egui::DragValue::new(&mut rows)
-                            .range(MIN_PATTERN_ROWS..=upper)
-                            .speed(0.2),
-                    )
-                    .changed()
-                {
+                if rows_field(ui, &mut rows, upper).changed() {
                     self.change(|p| p.resize(rows, upper));
                 }
                 ui.end_row();
@@ -575,6 +569,17 @@ impl PunchCardApp {
     }
 }
 
+/// The pattern rows number field.
+fn rows_field(ui: &mut egui::Ui, rows: &mut usize, upper: usize) -> egui::Response {
+    ui.add(
+        egui::DragValue::new(rows)
+            .range(MIN_PATTERN_ROWS..=upper)
+            .speed(0.2)
+            // Apply only on Enter or focus loss: typing "30" must not pass through 3 (cut to 12).
+            .update_while_editing(false),
+    )
+}
+
 fn dimensions_grid(ui: &mut egui::Ui, d: &mut CardDimensions) {
     let CardDimensions {
         width,
@@ -621,7 +626,8 @@ fn dimensions_grid(ui: &mut egui::Ui, d: &mut CardDimensions) {
                         .speed(0.05)
                         .range(0.0..=1000.0)
                         .max_decimals(3)
-                        .suffix(" mm"),
+                        .suffix(" mm")
+                        .update_while_editing(false),
                 );
                 ui.end_row();
             }
@@ -659,5 +665,70 @@ impl eframe::App for PunchCardApp {
         self.settings_window(&ctx);
         self.persist_settings(ui);
         self.update_title(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::{Event, Pos2, RawInput, Rect};
+
+    /// Runs one headless frame with the rows field and returns its rect.
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<Event>,
+        rows: &mut usize,
+        seen: &mut Vec<usize>,
+    ) -> Rect {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut rect = Rect::NOTHING;
+        let mut output = ctx.run_ui(input, |ui| {
+            rect = rows_field(ui, rows, 53).rect;
+        });
+        output.textures_delta.clear();
+        seen.push(*rows);
+        rect
+    }
+
+    #[test]
+    fn typing_two_digits_does_not_cut_rows() {
+        let ctx = egui::Context::default();
+        let (mut rows, mut seen) = (24, Vec::new());
+        let rect = frame(&ctx, vec![], &mut rows, &mut seen);
+        let pos = rect.center();
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        frame(
+            &ctx,
+            vec![Event::PointerMoved(pos), button(true)],
+            &mut rows,
+            &mut seen,
+        );
+        frame(&ctx, vec![button(false)], &mut rows, &mut seen);
+        frame(&ctx, vec![], &mut rows, &mut seen);
+        frame(&ctx, vec![Event::Text("3".into())], &mut rows, &mut seen);
+        frame(&ctx, vec![Event::Text("0".into())], &mut rows, &mut seen);
+        let enter = Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&ctx, vec![enter], &mut rows, &mut seen);
+        frame(&ctx, vec![], &mut rows, &mut seen);
+        assert_eq!(rows, 30, "values per frame: {seen:?}");
+        assert!(
+            seen.iter().all(|&r| r >= 24),
+            "rows were cut while typing: {seen:?}"
+        );
     }
 }
