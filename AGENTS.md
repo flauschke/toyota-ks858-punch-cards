@@ -34,13 +34,13 @@ warnings and `cargo test` passes.
 | File | Contents |
 |---|---|
 | `src/geometry.rs` | Card dimensions, hole positions, outline. Single source of truth for all geometry. |
-| `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status, sheets on which a pattern fits. |
-| `src/pattern.rs` | Pattern model and the plain-text pattern file format, extension `.punch` (notes as `# Note:` lines). |
+| `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status, sheets on which a pattern fits, split of a long pattern into cards. |
+| `src/pattern.rs` | Pattern model, cards of a split pattern (joining rows, row labels), and the plain-text pattern file format, extension `.punch` (notes as `# Note:` lines). |
 | `src/chart_file.rs` | Import of StichArt `.chart` files (Protocol Buffers, hand-written reader). |
 | `src/history.rs` | Undo/redo. |
 | `src/dxf_writer.rs` | ASCII DXF R12 export (hand-written, no DXF crate at runtime). |
-| `src/pdf_writer.rs` | PDF card page layout: card at 1:1, row numbers, notes column, test ruler. |
-| `src/pdf_file.rs` | One-page PDF file writer (hand-written). Draws in mm, origin top left, y down. |
+| `src/pdf_writer.rs` | PDF card page layout: card at 1:1, row numbers, notes column, test ruler. One page per card. |
+| `src/pdf_file.rs` | PDF file writer, one or more pages (hand-written). Draws in mm, origin top left, y down. |
 | `src/pdf_text.rs` | Windows-1252 encoding, Helvetica glyph widths, line wrapping for the PDF. |
 | `src/settings.rs` | Settings, saved as TOML in `~/.config/knitting-punch-cards/`. |
 | `src/canvas.rs` | Screen transform and hit testing for the card view. |
@@ -67,6 +67,9 @@ warnings and `cargo test` passes.
   outline last, and the card does not move while the holes are cut.
 - Never delete pattern rows without a user action. If the rows do not fit on the sheet, show
   a warning and disable export.
+- Split cards join with a 4-row overlap (`LOOP_ROWS`): each card except the last ends with
+  copies of the next card's first 4 rows. The split rule lives in `sheet::split_cards`, the
+  card rows in `Pattern::cards`; the screen and both exports use them.
 
 ## Tests
 

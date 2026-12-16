@@ -49,6 +49,8 @@ The binary is `target/release/knitting-punch-cards`.
 - **Loop** (on by default) adds rows 1–4 again at the bottom, so you can join the card into a
   loop.
 - **Sheet** sets the paper or mat size and with it the maximum number of rows.
+- **Split into several cards** removes that limit (up to 999 rows). See
+  [Long patterns](#long-patterns-several-cards).
 - **Ctrl+Z** undoes, **Ctrl+Y** (or Ctrl+Shift+Z) redoes, **Ctrl+S** saves. In a text field,
   Ctrl+Z and Ctrl+Y change the text, not the card.
 - **Settings…** holds all card dimensions, the DXF option, the update check and the desktop
@@ -68,6 +70,26 @@ In **Settings… → Desktop**, click **Open .punch files with this app** once. 
 entry, an icon and the `.punch` file type in `~/.local/share`, for the program file that is
 running (normally `~/.local/bin/knitting-punch-cards`). Then a double-click on a `.punch` file
 in the file manager opens it. If you move the program file, click the button again.
+
+### Long patterns: several cards
+
+Turn on **Split into several cards** below the row count. The app then splits a pattern that is
+too long for the sheet into cards, each as long as the sheet allows. The canvas shows the whole
+pattern, with a dashed line and "Card 2", "Card 3", … where a new card starts.
+
+- Each card except the last ends with 4 joining rows: copies of the first 4 rows of the next
+  card. Put the cards on top of each other with these 4 rows overlapping, as you join a loop.
+- With **Loop** on, the last card ends with rows 1–4 of card 1, so the chain closes into a loop.
+  With Loop off, the last card ends with its own last row.
+- Every card has at least 12 pattern rows. If the last card would get fewer, the card before it
+  gives rows to it.
+- **Export DXF…** writes one file per card: for the name `scarf.dxf` the app writes
+  `scarf-1.dxf`, `scarf-2.dxf`, … in the same folder. Files with these names are replaced.
+- **Export PDF…** writes one file with one page per card. Each page says "Card n of m". The row
+  numbers count through the whole pattern; joining rows show the number of the row they copy,
+  with a `'`.
+
+With only one card, the export is the same as without the option.
 
 ### Printing the PDF
 
