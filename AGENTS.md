@@ -9,7 +9,9 @@ selects pattern holes on a grid. The app adds the fixed geometry (card outline, 
 corner holes) and exports a DXF file for a cutting plotter, or a 1:1 PDF to print and cut by
 hand (with row numbers, file name, notes and a 100 mm test ruler).
 
-- Rust (edition 2024), GUI with egui/eframe.
+- Rust (edition 2024), GUI with egui/eframe and the glow (OpenGL) renderer. `winit` is a
+  direct dependency only to keep its default features (eframe runs with
+  `default-features = false`).
 - Target: Debian Linux only, one executable. Works offline. Release builds check GitHub for
   updates at launch (setting `check_updates`, on by default).
 - Units: millimetres everywhere.
@@ -42,10 +44,10 @@ warnings and `cargo test` passes.
 | `src/pdf_text.rs` | Windows-1252 encoding, Helvetica glyph widths, line wrapping for the PDF. |
 | `src/settings.rs` | Settings, saved as TOML in `~/.config/knitting-punch-cards/`. |
 | `src/canvas.rs` | Screen transform and hit testing for the card view. |
-| `src/app.rs` | The eframe app: top bar, side panel, canvas, settings window. |
+| `src/app.rs` | The eframe app: top bar, side panel, canvas, settings window, dialogs (unsaved changes, StichArt import, PDF notes), drag and drop, update bar, change tracking. |
 | `src/updater.rs` | Updater: GitHub release check, download, checksum, atomic replace. No egui. Active only when built with `KPC_UPDATER=1`. |
-| `src/desktop.rs` | Desktop integration: MIME type for `*.punch`, menu entry and icon in `~/.local/share`. No egui. |
-| `src/main.rs` | Starts the window; opens a file given as the first argument. |
+| `src/desktop.rs` | Desktop integration: MIME type for `*.punch`, menu entry and icon in `~/.local/share`; `force_x11` (X11 on Wayland for drag and drop). No egui. |
+| `src/main.rs` | Starts the window: X11 or Wayland backend, app ID, opens a file given as the first argument. |
 | `scripts/release.sh` | Tags the `Cargo.toml` version and pushes the tag (starts the release build). |
 | `.github/workflows/release.yml` | Release build on a `v*` tag: test, build on Ubuntu 22.04, publish binary + `.sha256`. |
 
@@ -55,7 +57,10 @@ warnings and `cargo test` passes.
   hole position or the outline a second time in another module. A small error in the row
   pitch adds up over many rows, and the card does not feed in the machine.
 - `geometry.rs`, `sheet.rs`, `pattern.rs`, `chart_file.rs`, `history.rs`, `updater.rs`, `desktop.rs` and the `dxf_*`/`pdf_*` modules must not depend on
-  egui. Only `app.rs` and `canvas.rs` use egui.
+  egui. Only `app.rs`, `canvas.rs` and `main.rs` use egui.
+- Every action that replaces the card or closes the window goes through
+  `PunchCardApp::request`, so that unsaved changes are asked about first. The close check runs
+  in `App::logic`, which eframe also calls when the window is minimized.
 - Card coordinates: x across the card (0 = left long edge), y along the card (0 = top end
   edge, y goes down). DXF coordinates have y up: the writer flips y.
 - DXF export order: all holes first, outline last. A cutter that cuts in file order then cuts the
@@ -70,6 +75,8 @@ warnings and `cargo test` passes.
   updater tests use a small HTTP server on `127.0.0.1` inside the test, never the internet.
 - The `dxf` and `lopdf` crates are dev-dependencies only. Tests use them to parse the DXF and
   PDF output. To look at a PDF by hand: `qpdf --check file.pdf`, `pdftoppm -png file.pdf out`.
+- Never call `desktop::install` in a test: `xdg-mime default` changes the real user
+  configuration. Test `write_files` with a temp directory.
 - Write the test first, see it fail, then write the code.
 
 ## Git

@@ -29,6 +29,8 @@ The app updates itself in `~/.local/bin`. When a new version is available, a bar
 the window offers the update. After the update, restart the app. In a folder that you cannot
 write to (for example `/usr/local/bin`), update by hand.
 
+To open `.punch` files by double-click, see [below](#open-punch-files-by-double-click).
+
 ## Build and run
 
 You need a Rust toolchain, Rust 1.95 or newer (install it with `rustup`).
@@ -47,8 +49,11 @@ The binary is `target/release/knitting-punch-cards`.
 - **Loop** (on by default) adds rows 1–4 again at the bottom, so you can join the card into a
   loop.
 - **Sheet** sets the paper or mat size and with it the maximum number of rows.
-- **Settings…** holds all card dimensions. The defaults come from a real KS858 card. Check them
-  with a test print before you cut your first card.
+- **Ctrl+Z** undoes, **Ctrl+Y** (or Ctrl+Shift+Z) redoes, **Ctrl+S** saves. In a text field,
+  Ctrl+Z and Ctrl+Y change the text, not the card.
+- **Settings…** holds all card dimensions, the DXF option, the update check and the desktop
+  options. The card defaults come from a real KS858 card. Check them with a test print before
+  you cut your first card.
 - **Drag a file onto the window** to open it: a `.punch` pattern opens, a StichArt `.chart` is
   imported. In a Wayland session this needs **Settings… → Desktop → Use X11** (on by default):
   the window library supports drag and drop only on X11, so the app then runs through XWayland.
@@ -106,6 +111,10 @@ See `AGENTS.md` for the code map and the project rules.
 1. Change `version` in `Cargo.toml`, then run `cargo build` (updates `Cargo.lock`).
 2. Commit `chore: release X.Y.Z` and run `git push origin main`.
 3. Run `scripts/release.sh`. It tags `vX.Y.Z` and pushes the tag. It stops if the tag exists,
-   if there are uncommitted changes, or if `main` is not pushed.
+   if there are uncommitted changes, if `main` is not pushed, or if `Cargo.lock` does not match
+   `Cargo.toml`.
 4. The tag starts the GitHub Actions workflow. It runs the tests, builds the binary and
    publishes the release with the binary and its checksum.
+
+If the workflow fails before it publishes, delete the tag (`git tag -d vX.Y.Z` and
+`git push origin :refs/tags/vX.Y.Z`), fix the problem, push `main` and run the script again.
