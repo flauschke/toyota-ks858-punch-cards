@@ -21,6 +21,8 @@ const SMALL: f64 = 2.8;
 const TITLE: f64 = 3.5;
 const LINE_HEIGHT: f64 = 1.35;
 const RULER: f64 = 100.0;
+/// Least distance from the ruler's zero end to the bottom page edge, so a printer prints it.
+const RULER_MIN_EDGE: f64 = 10.0;
 /// Space between the last notes line and the top of the ruler.
 const RULER_CLEARANCE: f64 = 5.0;
 const EMPTY_GRAY: f64 = 0.85;
@@ -53,6 +55,32 @@ pub fn card_origin(
     )
 }
 
+/// `Err` with a message for the user if the notes column does not fit next to the card.
+pub fn check_pdf_layout(
+    d: &CardDimensions,
+    sheet: &SheetFormat,
+    margin: f64,
+) -> Result<(), String> {
+    let col_w = column_width(d, sheet, margin);
+    if col_w < MIN_COLUMN {
+        return Err(format!(
+            "No room for the PDF notes column ({col_w:.0} mm, needs {MIN_COLUMN:.0} mm). \
+             Make the margin smaller or pick a wider sheet."
+        ));
+    }
+    Ok(())
+}
+
+/// Width of the right column (file name, notes, ruler).
+fn column_width(d: &CardDimensions, sheet: &SheetFormat, margin: f64) -> f64 {
+    sheet.width - margin - (margin + NUMBER_COLUMN + d.width + COLUMN_GAP)
+}
+
+/// y of the ruler's zero end: at the bottom margin, but at least `RULER_MIN_EDGE` from the edge.
+fn ruler_bottom(sheet: &SheetFormat, margin: f64) -> f64 {
+    sheet.height - margin.max(RULER_MIN_EDGE)
+}
+
 /// The PDF page for a card with these `rows` (all card rows: pattern + loop, or the test
 /// rows). `rows[pattern_rows..]` are loop rows.
 pub fn write_pdf(
@@ -66,11 +94,9 @@ pub fn write_pdf(
     let total = rows.len();
     let (ox, oy) = card_origin(d, total, sheet, margin);
     let at = |(x, y): (f64, f64)| (ox + x, oy + y);
+    check_pdf_layout(d, sheet, margin)?;
     let col_x = ox + d.width + COLUMN_GAP;
-    let col_w = sheet.width - margin - col_x;
-    if col_w < MIN_COLUMN {
-        return Err("The sheet is too narrow for the PDF notes column. Pick a wider sheet.".into());
-    }
+    let col_w = column_width(d, sheet, margin);
 
     let mut page = Page::new(sheet.width, sheet.height);
     page.line_width(LINE_WIDTH);
@@ -106,14 +132,14 @@ pub fn write_pdf(
             format!("{}'", r - pattern_rows + 1)
         };
         page.fill_gray(if r < pattern_rows { 0.0 } else { LOOP_GRAY });
-        let x = ox - 2.0 - text_width(&label, SMALL);
+        let x = ox - 2.0 - text_width(&label, SMALL, false);
         page.text(x, oy + row_y(d, r) + 1.0, SMALL, false, &label);
     }
     page.fill_gray(0.0);
 
     // Right column: file name, date and row count, then the notes.
     let mut y = oy;
-    for line in wrap(&info.file_name, col_w, TITLE) {
+    for line in wrap(&info.file_name, col_w, TITLE, true) {
         y += LINE_HEIGHT * TITLE;
         page.text(col_x, y, TITLE, true, &line);
     }
@@ -122,7 +148,7 @@ pub fn write_pdf(
     page.text(col_x, y, SMALL, false, &summary);
     y += 4.0;
 
-    let ruler_bottom = sheet.height - margin;
+    let ruler_bottom = ruler_bottom(sheet, margin);
     let ruler_top = ruler_bottom - RULER;
     let mut notes_cut = false;
     if !info.notes.trim().is_empty() {
@@ -130,7 +156,7 @@ pub fn write_pdf(
         let limit = ruler_top - RULER_CLEARANCE;
         // Lines that fit below the "Notes" heading.
         let room = ((limit - y) / step).floor() as i64 - 1;
-        let mut lines = wrap(info.notes.trim_end(), col_w, SMALL);
+        let mut lines = wrap(info.notes.trim_end(), col_w, SMALL, false);
         if room < 1 {
             notes_cut = true;
             lines.clear();
@@ -138,7 +164,7 @@ pub fn write_pdf(
             notes_cut = true;
             lines.truncate(room as usize);
             if let Some(last) = lines.last_mut() {
-                while !last.is_empty() && text_width(&format!("{last}…"), SMALL) > col_w {
+                while !last.is_empty() && text_width(&format!("{last}…"), SMALL, false) > col_w {
                     last.pop();
                 }
                 last.push('…');
@@ -162,10 +188,10 @@ pub fn write_pdf(
         let len = if i % 5 == 0 { 5.0 } else { 3.0 };
         page.line((rx, ty), (rx + len, ty));
     }
-    page.text(rx + 6.0, ruler_bottom + 1.0, SMALL, false, "0");
+    page.text(rx + 6.0, ruler_bottom, SMALL, false, "0");
     page.text(rx + 6.0, ruler_top + 1.0, SMALL, false, "100 mm");
     let mut ty = ruler_top + RULER / 2.0;
-    for line in wrap("must measure 100 mm", col_w - 8.0, SMALL) {
+    for line in wrap("must measure 100 mm", col_w - 8.0, SMALL, false) {
         page.text(rx + 6.0, ty, SMALL, false, &line);
         ty += LINE_HEIGHT * SMALL;
     }
@@ -321,6 +347,22 @@ mod tests {
             &info(""),
         );
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn layout_error_names_the_margin() {
+        let d = CardDimensions::default();
+        let a4 = sheet_by_name("A4");
+        assert_eq!(check_pdf_layout(&d, &a4, 5.0), Ok(()));
+        let err = check_pdf_layout(&d, &a4, 13.0).unwrap_err();
+        assert!(err.contains("margin"), "{err}");
+    }
+
+    #[test]
+    fn ruler_keeps_clear_of_the_page_edge() {
+        let a4 = sheet_by_name("A4");
+        assert_eq!(ruler_bottom(&a4, 0.0), 287.0);
+        assert_eq!(ruler_bottom(&a4, 20.0), 277.0);
     }
 
     #[test]

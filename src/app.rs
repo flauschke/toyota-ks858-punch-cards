@@ -13,7 +13,7 @@ use crate::geometry::{
 };
 use crate::history::History;
 use crate::pattern::{Pattern, Row, format_pattern, parse_pattern};
-use crate::pdf_writer::{PdfInfo, utc_date_today, write_pdf};
+use crate::pdf_writer::{PdfInfo, check_pdf_layout, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
 use crate::sheet::{SHEET_FORMATS, max_pattern_rows, max_total_rows, row_status, sheet_by_name};
 
@@ -268,10 +268,15 @@ impl PunchCardApp {
     fn shortcuts(&mut self, ui: &mut egui::Ui) {
         let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
         let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
+        // In a text field (notes, number fields), undo/redo belong to the text.
+        let text_focused = ui.ctx().text_edit_focused();
         let (redo, undo, save) = ui.input_mut(|i| {
+            let save = i.consume_shortcut(&cmd(Key::S));
+            if text_focused {
+                return (false, false, save);
+            }
             let redo = i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y));
             let undo = i.consume_shortcut(&cmd(Key::Z));
-            let save = i.consume_shortcut(&cmd(Key::S));
             (redo, undo, save)
         });
         if redo {
@@ -306,10 +311,19 @@ impl PunchCardApp {
             {
                 self.export_dxf();
             }
-            if ui
-                .add_enabled(self.can_export(), egui::Button::new("Export PDF…"))
-                .clicked()
-            {
+            let pdf_layout = check_pdf_layout(
+                &self.settings.dimensions,
+                &sheet_by_name(&self.settings.sheet),
+                self.settings.margin,
+            );
+            let mut pdf_button = ui.add_enabled(
+                self.can_export() && pdf_layout.is_ok(),
+                egui::Button::new("Export PDF…"),
+            );
+            if let Err(reason) = &pdf_layout {
+                pdf_button = pdf_button.on_disabled_hover_text(reason);
+            }
+            if pdf_button.clicked() {
                 self.pdf_dialog_open = true;
             }
             ui.separator();
@@ -844,5 +858,63 @@ mod tests {
             seen.iter().all(|&r| r >= 24),
             "rows were cut while typing: {seen:?}"
         );
+    }
+
+    /// Runs one headless frame: the app's shortcuts, then a text field.
+    fn shortcut_frame(
+        ctx: &egui::Context,
+        app: &mut PunchCardApp,
+        text: &mut String,
+        events: Vec<Event>,
+        focus: bool,
+    ) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            app.shortcuts(ui);
+            let response = ui.add(egui::TextEdit::multiline(text));
+            if focus {
+                response.request_focus();
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    fn ctrl_z() -> Event {
+        Event::Key {
+            key: Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }
+    }
+
+    #[test]
+    fn ctrl_z_in_a_text_field_does_not_undo_the_pattern() {
+        let ctx = egui::Context::default();
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(0, 0, true));
+        let mut text = String::from("notes");
+        shortcut_frame(&ctx, &mut app, &mut text, vec![], true);
+        shortcut_frame(&ctx, &mut app, &mut text, vec![], false);
+        shortcut_frame(&ctx, &mut app, &mut text, vec![ctrl_z()], false);
+        assert!(
+            app.pattern.get(0, 0),
+            "Ctrl+Z in the notes undid the pattern"
+        );
+    }
+
+    #[test]
+    fn ctrl_z_without_text_focus_undoes_the_pattern() {
+        let ctx = egui::Context::default();
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(0, 0, true));
+        let mut text = String::new();
+        shortcut_frame(&ctx, &mut app, &mut text, vec![ctrl_z()], false);
+        assert!(!app.pattern.get(0, 0));
     }
 }

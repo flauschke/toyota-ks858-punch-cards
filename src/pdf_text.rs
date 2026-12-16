@@ -22,6 +22,27 @@ const HELVETICA_WIDTHS: [u16; 256] = [
     556, 556, 556, 556, 556, 556, 556, 584, 611, 556, 556, 556, 556, 500, 556, 500,
 ];
 
+/// The same for Helvetica-Bold.
+#[rustfmt::skip]
+const HELVETICA_BOLD_WIDTHS: [u16; 256] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    278, 333, 474, 556, 556, 889, 722, 238, 333, 333, 389, 584, 278, 333, 278, 278,
+    556, 556, 556, 556, 556, 556, 556, 556, 556, 556, 333, 333, 584, 584, 584, 611,
+    975, 722, 722, 722, 722, 667, 611, 778, 722, 278, 556, 722, 611, 833, 722, 778,
+    667, 778, 722, 667, 611, 722, 667, 944, 667, 667, 611, 333, 278, 333, 584, 556,
+    333, 556, 611, 556, 611, 556, 333, 611, 611, 278, 278, 556, 278, 889, 611, 611,
+    611, 611, 389, 556, 333, 611, 556, 778, 556, 556, 500, 389, 280, 389, 584, 761,
+    556, 0, 278, 556, 500, 1000, 556, 556, 333, 1000, 667, 333, 1000, 0, 611, 0,
+    0, 278, 278, 500, 500, 350, 556, 1000, 333, 1000, 556, 333, 944, 0, 500, 667,
+    278, 333, 556, 556, 556, 556, 280, 556, 333, 737, 370, 556, 584, 333, 737, 333,
+    400, 584, 333, 333, 333, 611, 556, 278, 333, 333, 365, 556, 834, 834, 834, 611,
+    722, 722, 722, 722, 722, 722, 1000, 722, 667, 667, 667, 667, 278, 278, 278, 278,
+    722, 722, 778, 778, 778, 778, 778, 584, 778, 722, 722, 722, 722, 667, 667, 611,
+    556, 556, 556, 556, 556, 556, 889, 556, 556, 556, 556, 556, 278, 278, 278, 278,
+    611, 611, 611, 611, 611, 611, 611, 584, 611, 611, 611, 611, 611, 556, 611, 556,
+];
+
 /// Characters 0x80–0x9F of Windows-1252 (undefined codes left out).
 const WIN_ANSI_HIGH: [(char, u8); 27] = [
     ('€', 0x80),
@@ -69,19 +90,24 @@ pub fn encode_win_ansi(text: &str) -> Vec<u8> {
     text.chars().map(encode_char).collect()
 }
 
-/// Width of `text` in Helvetica at font size `size`, in the unit of `size`.
-pub fn text_width(text: &str, size: f64) -> f64 {
+/// Width of `text` in Helvetica (or Helvetica-Bold) at font size `size`, in the unit of `size`.
+pub fn text_width(text: &str, size: f64, bold: bool) -> f64 {
+    let widths = if bold {
+        &HELVETICA_BOLD_WIDTHS
+    } else {
+        &HELVETICA_WIDTHS
+    };
     let units: u32 = text
         .chars()
-        .map(|c| u32::from(HELVETICA_WIDTHS[encode_char(c) as usize]))
+        .map(|c| u32::from(widths[encode_char(c) as usize]))
         .sum();
     f64::from(units) / 1000.0 * size
 }
 
 /// Splits `text` into lines no wider than `width`: at line breaks, then at spaces. A word
 /// wider than `width` is broken between characters (at least one character per line).
-pub fn wrap(text: &str, width: f64, size: f64) -> Vec<String> {
-    let fits = |s: &str| text_width(s, size) <= width;
+pub fn wrap(text: &str, width: f64, size: f64, bold: bool) -> Vec<String> {
+    let fits = |s: &str| text_width(s, size, bold) <= width;
     let mut lines = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
@@ -132,25 +158,37 @@ mod tests {
     #[test]
     fn widths_from_helvetica_metrics() {
         assert_eq!(
-            text_width("a W1ä€", 1000.0),
+            text_width("a W1ä€", 1000.0, false),
             556.0 + 278.0 + 944.0 + 556.0 + 556.0 + 556.0
         );
-        assert!((text_width("W", 3.0) - 2.832).abs() < 1e-9);
+        assert!((text_width("W", 3.0, false) - 2.832).abs() < 1e-9);
+    }
+
+    #[test]
+    fn bold_text_uses_bold_widths() {
+        assert_eq!(text_width("il", 1000.0, true), 556.0);
+        assert_eq!(text_width("il", 1000.0, false), 444.0);
+        // Bold i and l are 278 units: 4 fit in 1200. Regular (222): 5 fit.
+        assert_eq!(wrap("ilililil", 1200.0, 1000.0, true), vec!["ilil", "ilil"]);
+        assert_eq!(
+            wrap("ilililil", 1200.0, 1000.0, false),
+            vec!["ilili", "lil"]
+        );
     }
 
     #[test]
     fn wrap_at_spaces_and_newlines() {
         // "aaa" = 3 × 556 = 1668 units; at size 1000 a width of 4000 fits two words.
         assert_eq!(
-            wrap("aaa aaa aaa\n\nb", 4000.0, 1000.0),
+            wrap("aaa aaa aaa\n\nb", 4000.0, 1000.0, false),
             vec!["aaa aaa", "aaa", "", "b"]
         );
     }
 
     #[test]
     fn wrap_breaks_long_words() {
-        let lines = wrap("aaaaaaaaaa", 1700.0, 1000.0); // 3 "a" fit per line
+        let lines = wrap("aaaaaaaaaa", 1700.0, 1000.0, false); // 3 "a" fit per line
         assert_eq!(lines, vec!["aaa", "aaa", "aaa", "a"]);
-        assert_eq!(wrap("W", 1.0, 1000.0), vec!["W"]); // never loops forever
+        assert_eq!(wrap("W", 1.0, 1000.0, false), vec!["W"]); // never loops forever
     }
 }
