@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::canvas::{cell_at, cells_on_segment, draw_card};
 use crate::chart_file::{Chart, parse_chart};
+use crate::desktop;
 use crate::dxf_writer::{DxfOptions, write_dxf};
 use crate::geometry::{
     COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
@@ -156,6 +157,15 @@ impl PunchCardApp {
             update_check_started: false,
             check_rx: None,
             install_rx: None,
+        }
+    }
+
+    /// Opens a file given at start (double-click in the file manager): a pattern opens, a
+    /// StichArt chart is imported, anything else gives a message.
+    pub fn open_file(&mut self, path: PathBuf) {
+        match drop_action(&path) {
+            Ok(action) => self.perform(action),
+            Err(e) => self.status = Some(e),
         }
     }
 
@@ -826,6 +836,7 @@ impl PunchCardApp {
 
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.settings_open;
+        let mut register = false;
         let settings = &mut self.settings;
         egui::Window::new("Settings")
             .open(&mut open)
@@ -874,8 +885,39 @@ impl PunchCardApp {
                             ui.label(RichText::new("Only in release builds.").small().weak());
                         }
                     });
+                egui::CollapsingHeader::new("Desktop")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        register = ui.button("Open .punch files with this app").clicked();
+                        let exe = updater::running_exe()
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|e| e);
+                        ui.label(
+                            RichText::new(format!(
+                                "Adds a menu entry and lets a double-click on a .punch file \
+                                 open this program: {exe}"
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    });
             });
         self.settings_open = open;
+        if register {
+            self.register_file_type();
+        }
+    }
+
+    /// "Open .punch files with this app": menu entry, icon and file type for this program.
+    fn register_file_type(&mut self) {
+        let result = updater::running_exe().and_then(|exe| {
+            let data_home = desktop::data_home().ok_or("no home directory found")?;
+            desktop::install(&exe, &data_home)
+        });
+        self.status = Some(match result {
+            Ok(message) => message,
+            Err(e) => format!("Cannot register the file type: {e}"),
+        });
     }
 
     /// Starts the update check once, at launch, in release builds with the setting on.
@@ -1770,5 +1812,18 @@ mod tests {
         let err = drop_action(&path("/x/photo.png")).unwrap_err();
         assert!(err.contains("photo.png"), "{err}");
         assert!(drop_action(&path("/x/noext")).is_err());
+    }
+
+    #[test]
+    fn a_file_from_the_command_line_opens_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = pattern_file(&dir, "from-file-manager.punch", true);
+        let mut app = PunchCardApp::new(None);
+        app.open_file(file.clone());
+        assert_eq!(app.file_path, Some(file));
+        assert!(app.pattern.get(0, 0));
+        let mut app = PunchCardApp::new(None);
+        app.open_file(PathBuf::from("/x/photo.png"));
+        assert!(app.status.as_deref().unwrap().contains("photo.png"));
     }
 }
