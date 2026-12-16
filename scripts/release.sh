@@ -13,6 +13,10 @@ fail() {
 version="$(cargo pkgid | sed 's/.*[#@]//')"
 tag="v$version"
 
+# The workflow builds with --locked: a Cargo.lock that does not match Cargo.toml fails there.
+cargo metadata --locked --format-version 1 >/dev/null 2>&1 ||
+    fail "Cargo.lock does not match Cargo.toml: run cargo build and commit Cargo.lock"
+
 branch="$(git symbolic-ref --quiet --short HEAD || true)"
 [ "$branch" = "main" ] || fail "not on main (on '${branch:-detached HEAD}')"
 

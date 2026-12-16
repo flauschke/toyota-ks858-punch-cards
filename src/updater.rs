@@ -23,7 +23,9 @@ pub const LATEST_RELEASE_URL: &str =
 
 const USER_AGENT: &str = concat!("knitting-punch-cards/", env!("CARGO_PKG_VERSION"));
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10);
-const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
+/// The download has no total time limit (slow lines must finish); it stops only when the
+/// connection cannot be made or no data arrives for this long.
+const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest binary we accept (the binary is about 30 MB; ureq's default limit is 10 MB).
 const MAX_BINARY: u64 = 200 * 1024 * 1024;
 
@@ -101,7 +103,7 @@ pub fn check(api_url: &str, current: &str) -> Result<Option<Update>, String> {
 /// Downloads the checksum and the binary, verifies the binary, then replaces `exe` with it.
 /// `exe` is not touched unless the checksum matches.
 pub fn download_and_install(update: &Update, exe: &Path) -> Result<(), String> {
-    let agent = agent(DOWNLOAD_TIMEOUT);
+    let agent = download_agent();
     let checksum = agent
         .get(&update.checksum_url)
         .call()
@@ -189,6 +191,16 @@ fn strip_deleted(path: PathBuf) -> PathBuf {
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .user_agent(USER_AGENT)
+        .build()
+        .into()
+}
+
+fn download_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_global(None)
+        .timeout_connect(Some(STALL_TIMEOUT))
+        .timeout_per_read(Some(STALL_TIMEOUT))
         .user_agent(USER_AGENT)
         .build()
         .into()
@@ -456,5 +468,14 @@ mod tests {
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(42));
         woke.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap();
+    }
+
+    #[test]
+    fn download_has_no_total_time_limit_but_stops_when_stalled() {
+        let agent = download_agent();
+        let config = agent.config();
+        assert_eq!(config.timeouts().global, None);
+        assert_eq!(config.timeouts().connect, Some(STALL_TIMEOUT));
+        assert_eq!(config.timeout_per_read(), Some(STALL_TIMEOUT));
     }
 }
