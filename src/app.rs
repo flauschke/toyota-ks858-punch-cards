@@ -1061,6 +1061,50 @@ impl PunchCardApp {
         }
     }
 
+    /// Files dropped on the window: open a pattern, import a chart. Shows a hint while a file
+    /// is dragged over the window.
+    fn handle_drops(&mut self, ctx: &egui::Context) {
+        let (hovering, dropped) = ctx.input(|i| {
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect();
+            (!i.raw.hovered_files.is_empty(), dropped)
+        });
+        if hovering {
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::unique("drop_hint"),
+            ));
+            let rect = ctx.content_rect();
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(160));
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Drop a .punch or .chart file to open it",
+                egui::FontId::proportional(22.0),
+                Color32::WHITE,
+            );
+        }
+        let Some(first) = dropped.first() else {
+            return;
+        };
+        match drop_action(first) {
+            Ok(action) => {
+                self.request(action);
+                if dropped.len() > 1 {
+                    self.status = Some(format!(
+                        "Opened only {}: drop one file at a time.",
+                        first.display()
+                    ));
+                }
+            }
+            Err(e) => self.status = Some(e),
+        }
+    }
+
     /// Closing the window with unsaved changes asks first.
     fn handle_close(&mut self, ctx: &egui::Context) {
         if self.close_pending {
@@ -1187,6 +1231,22 @@ impl PunchCardApp {
     }
 }
 
+/// What to do with a file dropped on the window, by its extension.
+fn drop_action(path: &std::path::Path) -> Result<PendingAction, String> {
+    let extension = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        PATTERN_EXTENSION | "txt" => Ok(PendingAction::Open(Some(path.to_path_buf()))),
+        "chart" => Ok(PendingAction::Import(Some(path.to_path_buf()))),
+        _ => Err(format!(
+            "Cannot open {}: drop a .{PATTERN_EXTENSION} pattern or a StichArt .chart file.",
+            path.display()
+        )),
+    }
+}
+
 /// The pattern rows number field.
 fn rows_field(ui: &mut egui::Ui, rows: &mut usize, upper: usize) -> egui::Response {
     ui.add(
@@ -1292,6 +1352,7 @@ impl eframe::App for PunchCardApp {
         self.settings_window(&ctx);
         self.pdf_window(&ctx);
         self.import_window(&ctx);
+        self.handle_drops(&ctx);
         self.confirm_window(&ctx);
         self.handle_close(&ctx);
         self.persist_settings(ui);
@@ -1685,5 +1746,29 @@ mod tests {
         assert_eq!(app.confirm, Some(PendingAction::Close));
         app.answer(ConfirmAnswer::DontSave);
         assert!(app.allow_close);
+    }
+
+    #[test]
+    fn dropped_files_open_or_import_by_extension() {
+        let path = |p: &str| PathBuf::from(p);
+        assert_eq!(
+            drop_action(&path("/x/a.punch")),
+            Ok(PendingAction::Open(Some(path("/x/a.punch"))))
+        );
+        assert_eq!(
+            drop_action(&path("/x/A.PUNCH")),
+            Ok(PendingAction::Open(Some(path("/x/A.PUNCH"))))
+        );
+        assert_eq!(
+            drop_action(&path("/x/old.txt")),
+            Ok(PendingAction::Open(Some(path("/x/old.txt"))))
+        );
+        assert_eq!(
+            drop_action(&path("/x/s.chart")),
+            Ok(PendingAction::Import(Some(path("/x/s.chart"))))
+        );
+        let err = drop_action(&path("/x/photo.png")).unwrap_err();
+        assert!(err.contains("photo.png"), "{err}");
+        assert!(drop_action(&path("/x/noext")).is_err());
     }
 }
