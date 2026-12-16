@@ -18,3 +18,6 @@ ureq = "3"
 dxf = "0.6"
 lopdf = "0.48"
 tempfile = "3"
+
+[profile.release]
+strip = true

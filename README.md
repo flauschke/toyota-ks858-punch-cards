@@ -9,7 +9,25 @@ the corner holes, and exports:
 - **PDF** at 1:1 scale, to print and cut or punch by hand. The page shows row numbers, the file
   name, the date, your notes and a 100 mm test ruler.
 
-Runs offline on Linux (Debian). Written in Rust with egui.
+Runs on Linux (Debian), written in Rust with egui. Works offline. Release builds check GitHub
+for updates at launch (Settings → Updates turns this off).
+
+## Install
+
+1. Download `knitting-punch-cards-x86_64-linux` and `knitting-punch-cards-x86_64-linux.sha256`
+   from the [latest release](https://github.com/flauschke/toyota-ks858-punch-cards/releases/latest).
+2. Check the download and install it:
+
+   ```sh
+   sha256sum -c knitting-punch-cards-x86_64-linux.sha256
+   chmod +x knitting-punch-cards-x86_64-linux
+   mkdir -p ~/.local/bin
+   mv knitting-punch-cards-x86_64-linux ~/.local/bin/knitting-punch-cards
+   ```
+
+The app updates itself in `~/.local/bin`. When a new version is available, a bar at the top of
+the window offers the update. After the update, restart the app. In a folder that you cannot
+write to (for example `/usr/local/bin`), update by hand.
 
 ## Build and run
 
@@ -57,3 +75,12 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 See `AGENTS.md` for the code map and the project rules.
+
+## Releasing
+
+1. Change `version` in `Cargo.toml`, then run `cargo build` (updates `Cargo.lock`).
+2. Commit `chore: release X.Y.Z` and run `git push origin main`.
+3. Run `scripts/release.sh`. It tags `vX.Y.Z` and pushes the tag. It stops if the tag exists,
+   if there are uncommitted changes, or if `main` is not pushed.
+4. The tag starts the GitHub Actions workflow. It runs the tests, builds the binary and
+   publishes the release with the binary and its checksum.

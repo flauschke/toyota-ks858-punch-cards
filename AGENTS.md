@@ -10,7 +10,8 @@ corner holes) and exports a DXF file for a cutting plotter, or a 1:1 PDF to prin
 hand (with row numbers, file name, notes and a 100 mm test ruler).
 
 - Rust (edition 2024), GUI with egui/eframe.
-- Target: Debian Linux only. Fully offline, one executable.
+- Target: Debian Linux only, one executable. Works offline. Release builds check GitHub for
+  updates at launch (setting `check_updates`, on by default).
 - Units: millimetres everywhere.
 
 ## Commands
@@ -41,14 +42,17 @@ warnings and `cargo test` passes.
 | `src/settings.rs` | Settings, saved as TOML in `~/.config/knitting-punch-cards/`. |
 | `src/canvas.rs` | Screen transform and hit testing for the card view. |
 | `src/app.rs` | The eframe app: top bar, side panel, canvas, settings window. |
+| `src/updater.rs` | Updater: GitHub release check, download, checksum, atomic replace. No egui. Active only when built with `KPC_UPDATER=1`. |
 | `src/main.rs` | Starts the window. |
+| `scripts/release.sh` | Tags the `Cargo.toml` version and pushes the tag (starts the release build). |
+| `.github/workflows/release.yml` | Release build on a `v*` tag: test, build on Ubuntu 22.04, publish binary + `.sha256`. |
 
 ## Rules
 
 - **One geometry, everywhere.** The screen and every export use `geometry.rs`. Never compute a
   hole position or the outline a second time in another module. A small error in the row
   pitch adds up over many rows, and the card does not feed in the machine.
-- `geometry.rs`, `sheet.rs`, `pattern.rs`, `history.rs` and the `dxf_*`/`pdf_*` modules must not depend on
+- `geometry.rs`, `sheet.rs`, `pattern.rs`, `history.rs`, `updater.rs` and the `dxf_*`/`pdf_*` modules must not depend on
   egui. Only `app.rs` and `canvas.rs` use egui.
 - Card coordinates: x across the card (0 = left long edge), y along the card (0 = top end
   edge, y goes down). DXF coordinates have y up: the writer flips y.
@@ -60,7 +64,8 @@ warnings and `cargo test` passes.
 ## Tests
 
 - Unit tests live next to the code (`#[cfg(test)] mod tests`).
-- Tests run fully in-process: no network, no file system except temp files (`tempfile`).
+- Tests run fully in-process: no network, no file system except temp files (`tempfile`). The
+  updater tests use a small HTTP server on `127.0.0.1` inside the test, never the internet.
 - The `dxf` and `lopdf` crates are dev-dependencies only. Tests use them to parse the DXF and
   PDF output. To look at a PDF by hand: `qpdf --check file.pdf`, `pdftoppm -png file.pdf out`.
 - Write the test first, see it fail, then write the code.
@@ -70,8 +75,8 @@ warnings and `cargo test` passes.
 - Commit messages: `<type>: <short description>` (`feat`, `fix`, `chore`, `docs`, …), as in
   `git log`.
 - Do not commit `docs/superpowers/**` (design and plan documents). They stay untracked.
-- Version tags (`vX.Y.Z`) are allowed when a release makes sense. The tag must match `version` in
-  `Cargo.toml`.
+- Version tags (`vX.Y.Z`) are allowed when a release makes sense. Release with
+  `scripts/release.sh` (see README "Releasing"); the tag must match `version` in `Cargo.toml`.
 
 ## Language
 
