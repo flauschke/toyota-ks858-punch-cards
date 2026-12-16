@@ -1,5 +1,7 @@
 //! The pattern grid and its plain-text file format.
 
+use std::path::PathBuf;
+
 use crate::geometry::{COLUMNS, LOOP_ROWS, MIN_PATTERN_ROWS};
 
 /// One card row: `true` = hole.
@@ -81,6 +83,18 @@ impl Pattern {
             rows.extend_from_slice(&self.rows[..LOOP_ROWS.min(self.rows.len())]);
         }
         rows
+    }
+}
+
+/// File extension of pattern files (without the dot). Older files may end in `.txt`.
+pub const PATTERN_EXTENSION: &str = "punch";
+
+/// `path` with `.punch` added when it has no extension (a save dialog may return a bare name).
+pub fn with_pattern_extension(path: PathBuf) -> PathBuf {
+    if path.extension().is_some() {
+        path
+    } else {
+        path.with_extension(PATTERN_EXTENSION)
     }
 }
 
@@ -176,6 +190,23 @@ pub(crate) fn parsed_from_rows(mut rows: Vec<Row>, notes: String) -> Result<Pars
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pattern_extension_is_added_only_when_missing() {
+        assert_eq!(
+            with_pattern_extension(PathBuf::from("/x/heart")),
+            PathBuf::from("/x/heart.punch")
+        );
+        assert_eq!(
+            with_pattern_extension(PathBuf::from("/x/heart.punch")),
+            PathBuf::from("/x/heart.punch")
+        );
+        assert_eq!(
+            with_pattern_extension(PathBuf::from("/x/old.txt")),
+            PathBuf::from("/x/old.txt")
+        );
+        assert_eq!(PATTERN_EXTENSION, "punch");
+    }
 
     #[test]
     fn new_respects_minimum() {

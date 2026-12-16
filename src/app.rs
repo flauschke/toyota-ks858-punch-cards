@@ -14,7 +14,9 @@ use crate::geometry::{
     COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
 };
 use crate::history::History;
-use crate::pattern::{Pattern, Row, format_pattern, parse_pattern};
+use crate::pattern::{
+    PATTERN_EXTENSION, Pattern, Row, format_pattern, parse_pattern, with_pattern_extension,
+};
 use crate::pdf_writer::{PdfInfo, check_pdf_layout, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
 use crate::sheet::{
@@ -178,7 +180,7 @@ impl PunchCardApp {
 
     fn open(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pattern", &["txt"])
+            .add_filter("Punch card pattern", &[PATTERN_EXTENSION, "txt"])
             .pick_file()
         {
             self.open_path(path);
@@ -261,7 +263,7 @@ impl PunchCardApp {
         if parsed.padded {
             status.push("Pattern had fewer than 12 rows: empty rows added.".into());
         }
-        status.push("Save it as a pattern file (.txt).".into());
+        status.push(format!("Save it as a pattern file (.{PATTERN_EXTENSION})."));
         self.status = Some(status.join(" "));
         let (rows, with_loop) = (self.pattern.len(), self.settings.loop_rows);
         if !row_status(rows, with_loop, self.max_total()).fits {
@@ -283,13 +285,16 @@ impl PunchCardApp {
     }
 
     fn save_as(&mut self) {
-        let name = self.file_stem().unwrap_or_else(|| "pattern".into()) + ".txt";
+        let name = format!(
+            "{}.{PATTERN_EXTENSION}",
+            self.file_stem().unwrap_or_else(|| "pattern".into())
+        );
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pattern", &["txt"])
+            .add_filter("Punch card pattern", &[PATTERN_EXTENSION])
             .set_file_name(name)
             .save_file()
         {
-            self.write_pattern(path);
+            self.write_pattern(with_pattern_extension(path));
         }
     }
 
