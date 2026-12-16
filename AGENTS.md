@@ -34,6 +34,7 @@ warnings and `cargo test` passes.
 | `src/geometry.rs` | Card dimensions, hole positions, outline. Single source of truth for all geometry. |
 | `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status. |
 | `src/pattern.rs` | Pattern model and the plain-text pattern file format (notes as `# Note:` lines). |
+| `src/chart_file.rs` | Import of `.chart` files (Protocol Buffers, hand-written reader) from a knitting chart app. |
 | `src/history.rs` | Undo/redo. |
 | `src/dxf_writer.rs` | ASCII DXF R12 export (hand-written, no DXF crate at runtime). |
 | `src/pdf_writer.rs` | PDF card page layout: card at 1:1, row numbers, notes column, test ruler. |
@@ -52,7 +53,7 @@ warnings and `cargo test` passes.
 - **One geometry, everywhere.** The screen and every export use `geometry.rs`. Never compute a
   hole position or the outline a second time in another module. A small error in the row
   pitch adds up over many rows, and the card does not feed in the machine.
-- `geometry.rs`, `sheet.rs`, `pattern.rs`, `history.rs`, `updater.rs` and the `dxf_*`/`pdf_*` modules must not depend on
+- `geometry.rs`, `sheet.rs`, `pattern.rs`, `chart_file.rs`, `history.rs`, `updater.rs` and the `dxf_*`/`pdf_*` modules must not depend on
   egui. Only `app.rs` and `canvas.rs` use egui.
 - Card coordinates: x across the card (0 = left long edge), y along the card (0 = top end
   edge, y goes down). DXF coordinates have y up: the writer flips y.

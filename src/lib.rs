@@ -1,5 +1,6 @@
 pub mod app;
 pub mod canvas;
+pub mod chart_file;
 pub mod dxf_writer;
 pub mod geometry;
 pub mod history;

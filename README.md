@@ -65,6 +65,10 @@ on top against a light, to check the dimensions.
 - **Patterns** are plain text (`.txt`): one line per row, 12 characters, `X` = hole,
   `.` = no hole. Lines that start with `# Note:` hold the notes for the PDF. Other lines that
   start with `#` are comments. You can edit the files by hand.
+- **Charts** (`.chart`) from a knitting chart app can be opened with "Open…". The chart must be
+  12 stitches wide. The background colour is "no hole", every other colour is a hole. The rows
+  come onto the card as the chart app shows them: top row first, left column at the left. The
+  app does not write `.chart` files: save the imported pattern as `.txt`.
 - **Settings** are saved in `~/.config/knitting-punch-cards/settings.toml`.
 
 ## Development

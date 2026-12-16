@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use crate::canvas::{cell_at, cells_on_segment, draw_card};
+use crate::chart_file::parse_chart;
 use crate::dxf_writer::{DxfOptions, write_dxf};
 use crate::geometry::{
     COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
@@ -45,6 +46,9 @@ pub struct PunchCardApp {
     pattern: Pattern,
     history: History,
     file_path: Option<PathBuf>,
+    /// File name (without extension) of an imported `.chart` file. Used for the default
+    /// file names while `file_path` is `None`.
+    import_stem: Option<String>,
     zoom: f32,
     pan: Vec2,
     /// Active paint stroke: value to paint and the last pointer position in mm.
@@ -80,6 +84,7 @@ impl PunchCardApp {
             pattern: Pattern::new(DEFAULT_PATTERN_ROWS),
             history: History::default(),
             file_path: None,
+            import_stem: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
             drag: None,
@@ -146,30 +151,59 @@ impl PunchCardApp {
         self.change(|p| *p = Pattern::new(DEFAULT_PATTERN_ROWS));
         self.notes.clear();
         self.file_path = None;
+        self.import_stem = None;
         self.status = None;
     }
 
     fn open(&mut self) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pattern", &["txt"])
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pattern or chart", &["txt", "chart"])
             .pick_file()
-        else {
-            return;
-        };
-        let result = std::fs::read_to_string(&path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| parse_pattern(&text));
-        match result {
-            Ok(parsed) => {
-                self.change(|p| *p = parsed.pattern);
-                self.notes = parsed.notes;
-                self.status = parsed
-                    .padded
-                    .then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
-                self.file_path = Some(path);
-            }
-            Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
+        {
+            self.open_path(path);
         }
+    }
+
+    /// Opens a pattern file. A `.chart` file is imported: it gets no `file_path`, so that
+    /// Save asks for a new file and does not write over the chart.
+    fn open_path(&mut self, path: PathBuf) {
+        let is_chart = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("chart"));
+        let result = if is_chart {
+            std::fs::read(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| parse_chart(&bytes))
+        } else {
+            std::fs::read_to_string(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|text| parse_pattern(&text))
+        };
+        let parsed = match result {
+            Ok(parsed) => parsed,
+            Err(e) => {
+                self.status = Some(format!("Cannot open {}: {e}", path.display()));
+                return;
+            }
+        };
+        self.change(|p| *p = parsed.pattern);
+        self.notes = parsed.notes;
+        let mut status = Vec::new();
+        if is_chart {
+            status.push(format!(
+                "Imported {}. Save it as a pattern file (.txt).",
+                path.display()
+            ));
+            self.import_stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+            self.file_path = None;
+        } else {
+            self.import_stem = None;
+            self.file_path = Some(path);
+        }
+        if parsed.padded {
+            status.push("Pattern had fewer than 12 rows: empty rows added.".to_string());
+        }
+        self.status = (!status.is_empty()).then(|| status.join(" "));
     }
 
     fn save(&mut self) {
@@ -289,6 +323,7 @@ impl PunchCardApp {
             .as_ref()
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().into_owned())
+            .or_else(|| self.import_stem.clone())
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui) {
@@ -1119,5 +1154,53 @@ mod tests {
                 html_url: "https://example.invalid/release".into(),
             }
         );
+    }
+
+    #[test]
+    fn opening_a_chart_imports_it_without_a_file_to_save_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.chart");
+        std::fs::write(&path, include_bytes!("../testdata/example.chart")).unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.open_path(path.clone());
+        assert_eq!(app.pattern.len(), 14);
+        assert!(app.pattern.get(0, 0) && !app.pattern.get(0, 2));
+        // Save must not write the text format into the binary .chart file.
+        assert_eq!(app.file_path, None);
+        assert_eq!(app.file_stem().as_deref(), Some("example"));
+        assert!(app.status.as_deref().unwrap().contains("Imported"));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            include_bytes!("../testdata/example.chart")
+        );
+    }
+
+    #[test]
+    fn opening_a_text_pattern_after_a_chart_uses_the_text_file_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let chart = dir.path().join("example.chart");
+        std::fs::write(&chart, include_bytes!("../testdata/example.chart")).unwrap();
+        let text = dir.path().join("other.txt");
+        std::fs::write(&text, format_pattern(&Pattern::new(12), "")).unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.open_path(chart);
+        app.open_path(text.clone());
+        assert_eq!(app.file_path, Some(text));
+        assert_eq!(app.file_stem().as_deref(), Some("other"));
+        app.open_path(dir.path().join("example.chart"));
+        app.new_pattern();
+        assert_eq!(app.file_stem(), None);
+    }
+
+    #[test]
+    fn a_bad_chart_gives_a_message_and_keeps_the_pattern() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bad.chart");
+        std::fs::write(&path, b"no chart").unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.pattern.set(0, 0, true);
+        app.open_path(path);
+        assert!(app.pattern.get(0, 0));
+        assert!(app.status.as_deref().unwrap().starts_with("Cannot open"));
     }
 }

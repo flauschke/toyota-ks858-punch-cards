@@ -154,6 +154,11 @@ pub fn parse_pattern(text: &str) -> Result<ParsedPattern, String> {
         }
         rows.push(row);
     }
+    parsed_from_rows(rows, notes.join("\n"))
+}
+
+/// A pattern read from a file. Adds empty rows to reach `MIN_PATTERN_ROWS`.
+pub(crate) fn parsed_from_rows(mut rows: Vec<Row>, notes: String) -> Result<ParsedPattern, String> {
     if rows.is_empty() {
         return Err("file contains no pattern rows".into());
     }
@@ -163,7 +168,7 @@ pub fn parse_pattern(text: &str) -> Result<ParsedPattern, String> {
     }
     Ok(ParsedPattern {
         pattern: Pattern { rows },
-        notes: notes.join("\n"),
+        notes,
         padded,
     })
 }
