@@ -391,6 +391,19 @@ impl PunchCardApp {
             .set_file_name(name)
             .save_file()
         {
+            // The dialog asked about overwriting only for the name as typed.
+            if let Some(existing) = overwrite_conflict(&path) {
+                let name = existing.file_name().unwrap_or_default().to_string_lossy();
+                let replace = rfd::MessageDialog::new()
+                    .set_title("Replace file?")
+                    .set_description(format!("{name} already exists. Replace it?"))
+                    .set_buttons(rfd::MessageButtons::YesNo)
+                    .show();
+                if replace != rfd::MessageDialogResult::Yes {
+                    self.status = Some(format!("Not saved: {name} already exists."));
+                    return;
+                }
+            }
             self.write_pattern(with_pattern_extension(path));
         }
     }
@@ -1056,7 +1069,6 @@ impl PunchCardApp {
         }
     }
 
-    /// The questions after a StichArt import.
     /// "Save unsaved changes?" before an action that replaces the card or closes the app.
     fn confirm_window(&mut self, ctx: &egui::Context) {
         let Some(action) = &self.confirm else {
@@ -1160,10 +1172,16 @@ impl PunchCardApp {
                 self.close_pending = false;
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                // A minimized or covered window must come to the front to show the question.
+                if ctx.input(|i| i.viewport().minimized == Some(true)) {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                }
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             }
         }
     }
 
+    /// The questions after a StichArt import.
     fn import_window(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &self.import else {
             return;
@@ -1273,6 +1291,13 @@ impl PunchCardApp {
     }
 }
 
+/// The existing file that Save As would overwrite without the dialog having asked: the user
+/// typed a name without extension, the app adds `.punch`, and that file exists.
+fn overwrite_conflict(chosen: &std::path::Path) -> Option<PathBuf> {
+    let target = with_pattern_extension(chosen.to_path_buf());
+    (target != chosen && target.exists()).then_some(target)
+}
+
 /// What to do with a file dropped on the window, by its extension.
 fn drop_action(path: &std::path::Path) -> Result<PendingAction, String> {
     let extension = path
@@ -1355,6 +1380,12 @@ fn dimensions_grid(ui: &mut egui::Ui, d: &mut CardDimensions) {
 }
 
 impl eframe::App for PunchCardApp {
+    /// Runs every frame, also when the window is minimized or covered and `ui` is skipped:
+    /// a close request must never pass without the unsaved-changes check.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_close(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shortcuts(ui);
         self.start_update_check(ui.ctx());
@@ -1396,7 +1427,6 @@ impl eframe::App for PunchCardApp {
         self.import_window(&ctx);
         self.handle_drops(&ctx);
         self.confirm_window(&ctx);
-        self.handle_close(&ctx);
         self.persist_settings(ui);
         self.update_title(ui);
     }
@@ -1825,5 +1855,81 @@ mod tests {
         let mut app = PunchCardApp::new(None);
         app.open_file(PathBuf::from("/x/photo.png"));
         assert!(app.status.as_deref().unwrap().contains("photo.png"));
+    }
+
+    /// Runs one headless frame in which the window manager asks to close the window.
+    fn close_frame(app: &mut PunchCardApp, minimized: bool) -> Vec<egui::ViewportCommand> {
+        let ctx = egui::Context::default();
+        let mut input = RawInput::default();
+        input.viewports.insert(
+            egui::ViewportId::ROOT,
+            egui::ViewportInfo {
+                events: vec![egui::ViewportEvent::Close],
+                minimized: Some(minimized),
+                ..Default::default()
+            },
+        );
+        let mut output = ctx.run_ui(input, |ui| app.handle_close(ui.ctx()));
+        output.textures_delta.clear();
+        output
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.commands.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn close_with_changes_is_cancelled_and_asks() {
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        let commands = close_frame(&mut app, false);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert_eq!(app.confirm, Some(PendingAction::Close));
+    }
+
+    #[test]
+    fn close_without_changes_goes_ahead() {
+        let mut app = PunchCardApp::new(None);
+        let commands = close_frame(&mut app, false);
+        assert!(!commands.contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn close_of_a_minimized_window_with_changes_shows_the_window() {
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        let commands = close_frame(&mut app, true);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose));
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)));
+        assert!(commands.contains(&egui::ViewportCommand::Focus));
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_work_and_stops_the_action() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        let missing = dir.path().join("no-such-dir").join("x.punch");
+        app.file_path = Some(missing.clone());
+        app.request(PendingAction::New);
+        app.answer(ConfirmAnswer::Save);
+        assert!(app.pattern.get(5, 5), "New did not run");
+        assert!(app.is_dirty());
+        assert_eq!(app.file_path, Some(missing));
+        assert_eq!(app.confirm, None);
+        assert!(app.status.as_deref().unwrap().contains("Cannot save"));
+    }
+
+    #[test]
+    fn save_as_detects_an_existing_file_behind_the_added_extension() {
+        let dir = tempfile::tempdir().unwrap();
+        let existing = pattern_file(&dir, "heart.punch", true);
+        assert_eq!(
+            overwrite_conflict(&dir.path().join("heart")),
+            Some(existing.clone())
+        );
+        // The dialog itself asked about the exact name, or the name is new.
+        assert_eq!(overwrite_conflict(&existing), None);
+        assert_eq!(overwrite_conflict(&dir.path().join("star")), None);
     }
 }
