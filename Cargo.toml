@@ -1,0 +1,15 @@
+[package]
+name = "knitting-punch-cards"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+directories = "6"
+eframe = "0.38"
+rfd = "0.18"
+serde = { version = "1", features = ["derive"] }
+toml = "1"
+
+[dev-dependencies]
+dxf = "0.6"
+tempfile = "3"
