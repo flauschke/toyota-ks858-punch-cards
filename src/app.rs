@@ -1,6 +1,7 @@
 //! The main window: top bar, side panel, card canvas and settings window.
 
-use std::path::PathBuf;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 
 use eframe::egui::{
@@ -16,18 +17,20 @@ use crate::geometry::{
 };
 use crate::history::History;
 use crate::pattern::{
-    PATTERN_EXTENSION, Pattern, Row, format_pattern, parse_pattern, with_pattern_extension,
+    Card, PATTERN_EXTENSION, Pattern, format_pattern, parse_pattern, with_pattern_extension,
 };
 use crate::pdf_writer::{PdfInfo, check_pdf_layout, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
 use crate::sheet::{
     SHEET_FORMATS, SheetFormat, max_pattern_rows, max_total_rows, row_status, sheet_by_name,
-    sheets_that_fit,
+    sheets_that_fit, split_cards,
 };
 use crate::updater::{self, Update};
 
 const APP_NAME: &str = "KS858 Punch Card Designer";
 const ERROR_COLOR: Color32 = Color32::from_rgb(0xff, 0x7b, 0x72);
+/// Most pattern rows with "split into several cards" on. Keeps the rows field usable.
+const SPLIT_ROW_LIMIT: usize = 999;
 
 /// What the update bar shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -79,6 +82,8 @@ enum ImportAction {
     Fill,
     Cancel,
     Sheet(&'static str),
+    /// Turn on "split into several cards".
+    Split,
 }
 
 pub struct PunchCardApp {
@@ -178,6 +183,9 @@ impl PunchCardApp {
     /// Most pattern rows the user may add up to (never below the current count,
     /// so a pattern that is too long for the sheet is not cut by a widget).
     fn row_limit(&self) -> usize {
+        if self.settings.split_cards {
+            return SPLIT_ROW_LIMIT.max(self.pattern.len());
+        }
         self.max_total()
             .map(|m| max_pattern_rows(m, self.settings.loop_rows))
             .unwrap_or(0)
@@ -205,13 +213,43 @@ impl PunchCardApp {
         }
     }
 
+    /// The pattern rows of each card. One card if the pattern fits on the sheet. With
+    /// "split into several cards" on, as many cards as needed. `Err` with a message for the
+    /// user if the pattern cannot go on cards of this sheet.
+    fn card_ranges(&self) -> Result<Vec<Range<usize>>, String> {
+        let rows = self.pattern.len();
+        let with_loop = self.settings.loop_rows;
+        if self.settings.split_cards {
+            let max = self
+                .max_total()
+                .ok_or("The card does not fit on this sheet. Export is disabled.")?;
+            return split_cards(rows, max, with_loop);
+        }
+        if row_status(rows, with_loop, self.max_total()).fits {
+            Ok(vec![0..rows])
+        } else {
+            Err(
+                "Does not fit on the sheet. Remove rows, pick a larger sheet or turn on \
+                 \"Split into several cards\". Export is disabled."
+                    .into(),
+            )
+        }
+    }
+
+    /// The cards that go into an export. With the test option, every position is punched.
+    fn export_cards(&self) -> Vec<Card> {
+        let ranges = self.card_ranges().unwrap_or_default();
+        let mut cards = self.pattern.cards(&ranges, self.settings.loop_rows);
+        if self.test_all_positions {
+            for card in &mut cards {
+                card.rows.fill([true; COLUMNS]);
+            }
+        }
+        cards
+    }
+
     fn can_export(&self) -> bool {
-        let status = row_status(
-            self.pattern.len(),
-            self.settings.loop_rows,
-            self.max_total(),
-        );
-        status.fits && self.settings.dimensions.validate().is_ok()
+        self.card_ranges().is_ok() && self.settings.dimensions.validate().is_ok()
     }
 
     /// `true` if the pattern or the notes changed since the last save, open or New.
@@ -363,7 +401,7 @@ impl PunchCardApp {
         status.push(format!("Save it as a pattern file (.{PATTERN_EXTENSION})."));
         self.status = Some(status.join(" "));
         let (rows, with_loop) = (self.pattern.len(), self.settings.loop_rows);
-        if !row_status(rows, with_loop, self.max_total()).fits {
+        if !self.settings.split_cards && !row_status(rows, with_loop, self.max_total()).fits {
             let sheets = sheets_that_fit(
                 rows,
                 with_loop,
@@ -419,21 +457,12 @@ impl PunchCardApp {
         }
     }
 
-    /// The rows that go into an export: card rows, or all positions for the test option.
-    fn export_rows(&self) -> Vec<Row> {
-        let mut rows = self.pattern.card_rows(self.settings.loop_rows);
-        if self.test_all_positions {
-            rows.fill([true; COLUMNS]);
-        }
-        rows
-    }
-
     fn export_dxf(&mut self) {
         if !self.can_export() {
             return;
         }
         let name = self.file_stem().unwrap_or_else(|| "punch-card".into()) + ".dxf";
-        let Some(path) = rfd::FileDialog::new()
+        let Some(chosen) = rfd::FileDialog::new()
             .add_filter("DXF", &["dxf"])
             .set_file_name(name)
             .save_file()
@@ -444,15 +473,31 @@ impl PunchCardApp {
             holes_as_polygons: self.settings.holes_as_polygons,
         };
         let sheet = sheet_by_name(&self.settings.sheet);
-        let text = write_dxf(
-            &self.settings.dimensions,
-            &self.export_rows(),
-            &sheet,
-            options,
-        );
-        self.status = Some(match std::fs::write(&path, text) {
-            Ok(()) => format!("Exported {}", path.display()),
-            Err(e) => format!("Cannot export {}: {e}", path.display()),
+        let cards = self.export_cards();
+        let paths = card_file_paths(&chosen, cards.len());
+        for (card, path) in cards.iter().zip(&paths) {
+            let text = write_dxf(&self.settings.dimensions, &card.rows, &sheet, options);
+            if let Err(e) = std::fs::write(path, text) {
+                self.status = Some(format!("Cannot export {}: {e}", path.display()));
+                return;
+            }
+        }
+        self.status = Some(match paths.as_slice() {
+            [one] => format!("Exported {}", one.display()),
+            _ => {
+                let names: Vec<String> = paths
+                    .iter()
+                    .filter_map(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .collect();
+                let folder = chosen.parent().unwrap_or(Path::new(""));
+                format!(
+                    "Exported {} cards to {}: {}",
+                    paths.len(),
+                    folder.display(),
+                    names.join(", ")
+                )
+            }
         });
     }
 
@@ -477,15 +522,9 @@ impl PunchCardApp {
             date: utc_date_today(),
             notes: self.notes.clone(),
         };
-        let card = crate::pattern::Card {
-            rows: self.export_rows(),
-            first_row: 0,
-            own_rows: self.pattern.len(),
-            copies_from: 0,
-        };
         let result = write_pdf(
             &self.settings.dimensions,
-            &[card],
+            &self.export_cards(),
             &sheet_by_name(&self.settings.sheet),
             self.settings.margin,
             &info,
@@ -1247,14 +1286,7 @@ impl PunchCardApp {
                     ));
                     ui.add_space(6.0);
                     if sheets.is_empty() {
-                        ui.label(
-                            "The card does not fit on any sheet format. Remove rows or \
-                             change the card settings. Export stays off until the card fits.",
-                        );
-                        ui.add_space(6.0);
-                        if ui.button("OK").clicked() {
-                            action = Some(ImportAction::Cancel);
-                        }
+                        ui.label("The card does not fit on any sheet format.");
                     } else {
                         ui.label("Change the sheet format to:");
                         for sheet in sheets {
@@ -1262,14 +1294,29 @@ impl PunchCardApp {
                                 action = Some(ImportAction::Sheet(sheet.name));
                             }
                         }
-                        ui.add_space(6.0);
-                        if ui
-                            .button(format!("Keep {}", self.settings.sheet))
-                            .on_hover_text("Export stays off until the card fits.")
-                            .clicked()
-                        {
-                            action = Some(ImportAction::Cancel);
-                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.label(format!(
+                        "Or split the pattern into several cards for {}:",
+                        self.settings.sheet
+                    ));
+                    if ui
+                        .button("Split into cards")
+                        .on_hover_text(
+                            "Each card is as long as the sheet allows. \
+                             The cards join with 4 rows overlap.",
+                        )
+                        .clicked()
+                    {
+                        action = Some(ImportAction::Split);
+                    }
+                    ui.add_space(6.0);
+                    if ui
+                        .button(format!("Keep {}", self.settings.sheet))
+                        .on_hover_text("Export stays off until the card fits.")
+                        .clicked()
+                    {
+                        action = Some(ImportAction::Cancel);
                     }
                 }
             }
@@ -1277,11 +1324,22 @@ impl PunchCardApp {
         if action.is_none() && response.should_close() {
             action = Some(ImportAction::Cancel);
         }
+        if let Some(action) = action {
+            self.import_action(action);
+        }
+    }
+
+    /// Does what a button in the import dialog asks for.
+    fn import_action(&mut self, action: ImportAction) {
         match action {
-            Some(ImportAction::Fill) => self.fill_narrow_chart(),
-            Some(ImportAction::Cancel) => self.cancel_import(),
-            Some(ImportAction::Sheet(name)) => self.choose_sheet(name),
-            None => {}
+            ImportAction::Fill => self.fill_narrow_chart(),
+            ImportAction::Cancel => self.cancel_import(),
+            ImportAction::Sheet(name) => self.choose_sheet(name),
+            ImportAction::Split => {
+                self.settings.split_cards = true;
+                self.import = None;
+                self.status = Some("\"Split into several cards\" is on.".into());
+            }
         }
     }
 
@@ -1307,6 +1365,22 @@ impl PunchCardApp {
             self.shown_title = title;
         }
     }
+}
+
+/// The files for an export of `cards` cards: the chosen path for one card, else
+/// `<stem>-1.<ext>`, `<stem>-2.<ext>`, … in the same folder.
+fn card_file_paths(chosen: &Path, cards: usize) -> Vec<PathBuf> {
+    if cards == 1 {
+        return vec![chosen.to_path_buf()];
+    }
+    let stem = chosen.file_stem().unwrap_or_default().to_string_lossy();
+    let extension = chosen
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    (1..=cards)
+        .map(|n| chosen.with_file_name(format!("{stem}-{n}{extension}")))
+        .collect()
 }
 
 /// The existing file that Save As would overwrite without the dialog having asked: the user
@@ -1732,6 +1806,91 @@ mod tests {
         app.cancel_import();
         assert_eq!(app.settings.sheet, "A4");
         assert!(!app.can_export());
+    }
+
+    #[test]
+    fn card_file_paths_number_files_only_for_several_cards() {
+        let chosen = std::path::Path::new("/x/scarf.dxf");
+        assert_eq!(
+            card_file_paths(chosen, 1),
+            vec![PathBuf::from("/x/scarf.dxf")]
+        );
+        assert_eq!(
+            card_file_paths(chosen, 3),
+            ["/x/scarf-1.dxf", "/x/scarf-2.dxf", "/x/scarf-3.dxf"]
+                .map(PathBuf::from)
+                .to_vec()
+        );
+    }
+
+    /// An app on A4 with "split into cards" on and a 120-row pattern.
+    fn split_app() -> PunchCardApp {
+        let mut app = PunchCardApp::new(None);
+        app.settings.split_cards = true;
+        app.change(|p| p.resize(120, SPLIT_ROW_LIMIT));
+        app
+    }
+
+    #[test]
+    fn split_on_lifts_the_limit_and_exports_several_cards() {
+        let app = split_app();
+        assert_eq!(app.pattern.len(), 120);
+        assert_eq!(app.row_limit(), SPLIT_ROW_LIMIT);
+        assert!(app.can_export());
+        let lengths: Vec<usize> = app.export_cards().iter().map(|c| c.rows.len()).collect();
+        assert_eq!(lengths, vec![57, 57, 18]);
+    }
+
+    #[test]
+    fn split_off_with_a_long_pattern_keeps_rows_and_blocks_export() {
+        let mut app = split_app();
+        app.settings.split_cards = false;
+        assert_eq!(app.pattern.len(), 120);
+        assert!(!app.can_export());
+        assert!(app.card_ranges().is_err());
+    }
+
+    #[test]
+    fn split_on_with_a_short_pattern_is_one_card() {
+        let mut app = PunchCardApp::new(None);
+        app.settings.split_cards = true;
+        assert_eq!(app.card_ranges(), Ok(vec![0..DEFAULT_PATTERN_ROWS]));
+    }
+
+    #[test]
+    fn test_positions_fill_every_card() {
+        let mut app = split_app();
+        app.test_all_positions = true;
+        let cards = app.export_cards();
+        assert_eq!(cards.len(), 3);
+        assert!(
+            cards
+                .iter()
+                .all(|c| c.rows.iter().all(|r| *r == [true; COLUMNS]))
+        );
+    }
+
+    #[test]
+    fn a_long_chart_with_split_on_opens_without_a_dialog() {
+        let (_dir, path) = temp_file("long.chart", &chart(12, &[1; 12 * 60]));
+        let mut app = PunchCardApp::new(None);
+        app.settings.split_cards = true;
+        app.import_path(path);
+        assert_eq!(app.pattern.len(), 60);
+        assert_eq!(app.import, None);
+        assert!(app.can_export());
+    }
+
+    #[test]
+    fn the_split_button_turns_split_on() {
+        let (_dir, path) = temp_file("long.chart", &chart(12, &[1; 12 * 60]));
+        let mut app = PunchCardApp::new(None);
+        app.import_path(path);
+        assert!(matches!(app.import, Some(ImportDialog::TooLong { .. })));
+        app.import_action(ImportAction::Split);
+        assert!(app.settings.split_cards);
+        assert_eq!(app.import, None);
+        assert!(app.can_export());
     }
 
     fn pattern_file(dir: &tempfile::TempDir, name: &str, punched: bool) -> PathBuf {

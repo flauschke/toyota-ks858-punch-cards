@@ -16,6 +16,8 @@ pub struct AppSettings {
     pub sheet: String,
     pub margin: f64,
     pub loop_rows: bool,
+    /// Split a pattern that is too long for the sheet into several cards.
+    pub split_cards: bool,
     pub holes_as_polygons: bool,
     /// Ask GitHub for a newer release at launch (release builds only).
     pub check_updates: bool,
@@ -31,6 +33,7 @@ impl Default for AppSettings {
             sheet: "A4".into(),
             margin: 5.0,
             loop_rows: true,
+            split_cards: false,
             holes_as_polygons: false,
             check_updates: true,
             use_x11: true,
@@ -217,6 +220,21 @@ mod tests {
         std::fs::write(&path, "sheet = \"A3\"\n").unwrap();
         let (loaded, _) = load_from(&path);
         assert!(loaded.check_updates);
+    }
+
+    #[test]
+    fn split_cards_defaults_to_off_and_round_trips() {
+        assert!(!AppSettings::default().split_cards);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let s = AppSettings {
+            split_cards: true,
+            ..Default::default()
+        };
+        save_to(&path, &s).unwrap();
+        let (loaded, warnings) = load_from(&path);
+        assert!(warnings.is_empty());
+        assert!(loaded.split_cards);
     }
 
     #[test]
