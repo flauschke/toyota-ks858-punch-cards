@@ -1,3 +1,6 @@
+// A list with one range of pattern rows means one card: that is intended, not a mistake.
+#![allow(clippy::single_range_in_vec_init)]
+
 pub mod app;
 pub mod canvas;
 pub mod chart_file;
