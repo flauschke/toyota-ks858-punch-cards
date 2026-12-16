@@ -6,5 +6,6 @@ pub mod history;
 pub mod pattern;
 pub mod pdf_file;
 pub mod pdf_text;
+pub mod pdf_writer;
 pub mod settings;
 pub mod sheet;
