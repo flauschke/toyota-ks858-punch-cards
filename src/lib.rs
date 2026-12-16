@@ -4,6 +4,7 @@ pub mod dxf_writer;
 pub mod geometry;
 pub mod history;
 pub mod pattern;
+pub mod pdf_file;
 pub mod pdf_text;
 pub mod settings;
 pub mod sheet;

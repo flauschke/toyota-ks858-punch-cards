@@ -12,4 +12,5 @@ toml = "1"
 
 [dev-dependencies]
 dxf = "0.6"
+lopdf = "0.48"
 tempfile = "3"
