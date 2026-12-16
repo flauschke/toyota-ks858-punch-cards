@@ -1,6 +1,7 @@
 //! The main window: top bar, side panel, card canvas and settings window.
 
 use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
 
 use eframe::egui::{
     self, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, RichText, Vec2,
@@ -16,9 +17,26 @@ use crate::pattern::{Pattern, Row, format_pattern, parse_pattern};
 use crate::pdf_writer::{PdfInfo, check_pdf_layout, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
 use crate::sheet::{SHEET_FORMATS, max_pattern_rows, max_total_rows, row_status, sheet_by_name};
+use crate::updater::{self, Update};
 
 const APP_NAME: &str = "KS858 Punch Card Designer";
 const ERROR_COLOR: Color32 = Color32::from_rgb(0xff, 0x7b, 0x72);
+
+/// What the update bar shows.
+#[derive(Clone, Debug, PartialEq)]
+enum UpdateState {
+    /// Nothing to show (no check, no update, or the check failed).
+    Idle,
+    Available(Update),
+    Installing(Update),
+    Installed(semver::Version),
+    Failed {
+        reason: String,
+        html_url: String,
+    },
+    /// The user hid the bar until the next launch.
+    Hidden,
+}
 
 pub struct PunchCardApp {
     settings: AppSettings,
@@ -40,6 +58,10 @@ pub struct PunchCardApp {
     settings_open: bool,
     pdf_dialog_open: bool,
     shown_title: String,
+    update: UpdateState,
+    update_check_started: bool,
+    check_rx: Option<Receiver<Result<Option<Update>, String>>>,
+    install_rx: Option<Receiver<Result<(), String>>>,
 }
 
 impl PunchCardApp {
@@ -68,6 +90,10 @@ impl PunchCardApp {
             settings_open: false,
             pdf_dialog_open: false,
             shown_title: String::new(),
+            update: UpdateState::Idle,
+            update_check_started: false,
+            check_rx: None,
+            install_rx: None,
         }
     }
 
@@ -634,8 +660,123 @@ impl PunchCardApp {
                             .weak(),
                         );
                     });
+                egui::CollapsingHeader::new("Updates")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.add_enabled(
+                            updater::enabled(),
+                            egui::Checkbox::new(
+                                &mut settings.check_updates,
+                                "Check for updates at launch",
+                            ),
+                        );
+                        if !updater::enabled() {
+                            ui.label(RichText::new("Only in release builds.").small().weak());
+                        }
+                    });
             });
         self.settings_open = open;
+    }
+
+    /// Starts the update check once, at launch, in release builds with the setting on.
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_check_started {
+            return;
+        }
+        self.update_check_started = true;
+        if !updater::enabled() || !self.settings.check_updates {
+            return;
+        }
+        let ctx = ctx.clone();
+        self.check_rx = Some(updater::spawn(
+            || updater::check(updater::LATEST_RELEASE_URL, env!("CARGO_PKG_VERSION")),
+            move || ctx.request_repaint(),
+        ));
+    }
+
+    /// Takes the results of the background check and install, if they have arrived.
+    fn poll_updates(&mut self) {
+        if let Some(result) = self.check_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.check_rx = None;
+            // A failed check shows nothing: the app works offline.
+            if let Ok(Some(update)) = result {
+                self.update = UpdateState::Available(update);
+            }
+        }
+        if let Some(result) = self.install_rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            self.install_rx = None;
+            if let UpdateState::Installing(update) = &self.update {
+                self.update = match result {
+                    Ok(()) => UpdateState::Installed(update.version.clone()),
+                    Err(reason) => UpdateState::Failed {
+                        reason,
+                        html_url: update.html_url.clone(),
+                    },
+                };
+            }
+        }
+    }
+
+    fn start_install(&mut self, update: Update, ctx: &egui::Context) {
+        let exe = match updater::running_exe() {
+            Ok(exe) => exe,
+            Err(reason) => {
+                self.update = UpdateState::Failed {
+                    reason,
+                    html_url: update.html_url,
+                };
+                return;
+            }
+        };
+        let ctx = ctx.clone();
+        let job_update = update.clone();
+        self.install_rx = Some(updater::spawn(
+            move || updater::download_and_install(&job_update, &exe),
+            move || ctx.request_repaint(),
+        ));
+        self.update = UpdateState::Installing(update);
+    }
+
+    /// The bar above the top bar: update available, download running, done or failed.
+    fn update_bar(&mut self, ui: &mut egui::Ui) {
+        let state = self.update.clone();
+        let mut hide = false;
+        let mut install = None;
+        let open = |ui: &mut egui::Ui, url: &str| {
+            if ui.button("What's new").clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+            }
+        };
+        ui.horizontal(|ui| match &state {
+            UpdateState::Available(update) => {
+                ui.label(format!("Version {} is available.", update.version));
+                if ui.button("Update").clicked() {
+                    install = Some(update.clone());
+                }
+                open(ui, &update.html_url);
+                hide = ui.button("Hide").clicked();
+            }
+            UpdateState::Installing(update) => {
+                ui.spinner();
+                ui.label(format!("Downloading version {}…", update.version));
+            }
+            UpdateState::Installed(version) => {
+                ui.label(format!("Updated to {version}. Restart the app to use it."));
+                hide = ui.button("Hide").clicked();
+            }
+            UpdateState::Failed { reason, html_url } => {
+                ui.label(RichText::new(format!("Update failed: {reason}")).color(ERROR_COLOR));
+                open(ui, html_url);
+                hide = ui.button("Hide").clicked();
+            }
+            UpdateState::Idle | UpdateState::Hidden => {}
+        });
+        if hide {
+            self.update = UpdateState::Hidden;
+        }
+        if let Some(update) = install {
+            self.start_install(update, ui.ctx());
+        }
     }
 
     /// Notes for the PDF, then the save dialog.
@@ -764,6 +905,15 @@ fn dimensions_grid(ui: &mut egui::Ui, d: &mut CardDimensions) {
 impl eframe::App for PunchCardApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.shortcuts(ui);
+        self.start_update_check(ui.ctx());
+        self.poll_updates();
+        if !matches!(self.update, UpdateState::Idle | UpdateState::Hidden) {
+            egui::Panel::top("update_bar").show(ui, |ui| {
+                ui.add_space(4.0);
+                self.update_bar(ui);
+                ui.add_space(4.0);
+            });
+        }
         egui::Panel::top("top_bar").show(ui, |ui| {
             ui.add_space(4.0);
             self.top_bar(ui);
@@ -916,5 +1066,58 @@ mod tests {
         let mut text = String::new();
         shortcut_frame(&ctx, &mut app, &mut text, vec![ctrl_z()], false);
         assert!(!app.pattern.get(0, 0));
+    }
+
+    fn some_update() -> Update {
+        Update {
+            version: semver::Version::new(0, 2, 0),
+            html_url: "https://example.invalid/release".into(),
+            binary_url: String::new(),
+            checksum_url: String::new(),
+        }
+    }
+
+    fn channel_with<T>(value: T) -> std::sync::mpsc::Receiver<T> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(value).unwrap();
+        rx
+    }
+
+    #[test]
+    fn failed_check_shows_nothing() {
+        let mut app = PunchCardApp::new(None);
+        app.check_rx = Some(channel_with(Err("offline".to_string())));
+        app.poll_updates();
+        assert_eq!(app.update, UpdateState::Idle);
+        app.check_rx = Some(channel_with(Ok(None)));
+        app.poll_updates();
+        assert_eq!(app.update, UpdateState::Idle);
+    }
+
+    #[test]
+    fn found_update_is_offered_and_install_result_is_shown() {
+        let mut app = PunchCardApp::new(None);
+        app.check_rx = Some(channel_with(Ok(Some(some_update()))));
+        app.poll_updates();
+        assert_eq!(app.update, UpdateState::Available(some_update()));
+
+        app.update = UpdateState::Installing(some_update());
+        app.install_rx = Some(channel_with(Ok(())));
+        app.poll_updates();
+        assert_eq!(
+            app.update,
+            UpdateState::Installed(semver::Version::new(0, 2, 0))
+        );
+
+        app.update = UpdateState::Installing(some_update());
+        app.install_rx = Some(channel_with(Err("checksum does not match".to_string())));
+        app.poll_updates();
+        assert_eq!(
+            app.update,
+            UpdateState::Failed {
+                reason: "checksum does not match".into(),
+                html_url: "https://example.invalid/release".into(),
+            }
+        );
     }
 }
