@@ -67,6 +67,9 @@ pub struct PunchCardApp {
     pattern: Pattern,
     history: History,
     file_path: Option<PathBuf>,
+    /// Pattern and notes as last saved or opened: the reference for "unsaved changes".
+    saved_pattern: Pattern,
+    saved_notes: String,
     /// File name (without extension) of an imported `.chart` file. Used for the default
     /// file names while `file_path` is `None`.
     import_stem: Option<String>,
@@ -106,6 +109,8 @@ impl PunchCardApp {
             pattern: Pattern::new(DEFAULT_PATTERN_ROWS),
             history: History::default(),
             file_path: None,
+            saved_pattern: Pattern::new(DEFAULT_PATTERN_ROWS),
+            saved_notes: String::new(),
             import_stem: None,
             import: None,
             zoom: 1.0,
@@ -170,9 +175,20 @@ impl PunchCardApp {
         status.fits && self.settings.dimensions.validate().is_ok()
     }
 
+    /// `true` if the pattern or the notes changed since the last save, open or New.
+    fn is_dirty(&self) -> bool {
+        self.pattern != self.saved_pattern || self.notes != self.saved_notes
+    }
+
+    fn mark_saved(&mut self) {
+        self.saved_pattern = self.pattern.clone();
+        self.saved_notes = self.notes.clone();
+    }
+
     fn new_pattern(&mut self) {
         self.change(|p| *p = Pattern::new(DEFAULT_PATTERN_ROWS));
         self.notes.clear();
+        self.mark_saved();
         self.file_path = None;
         self.import_stem = None;
         self.status = None;
@@ -200,6 +216,7 @@ impl PunchCardApp {
                     .then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
                 self.import_stem = None;
                 self.file_path = Some(path);
+                self.mark_saved();
             }
             Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
         }
@@ -303,6 +320,7 @@ impl PunchCardApp {
             Ok(()) => {
                 self.status = Some(format!("Saved {}", path.display()));
                 self.file_path = Some(path);
+                self.mark_saved();
             }
             Err(e) => self.status = Some(format!("Cannot save {}: {e}", path.display())),
         }
@@ -1026,7 +1044,8 @@ impl PunchCardApp {
 
     fn update_title(&mut self, ui: &egui::Ui) {
         let name = self.file_stem().unwrap_or_else(|| "untitled".into());
-        let title = format!("{APP_NAME} — {name}");
+        let unsaved = if self.is_dirty() { "*" } else { "" };
+        let title = format!("{APP_NAME} — {name}{unsaved}");
         if title != self.shown_title {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -1427,5 +1446,42 @@ mod tests {
         app.cancel_import();
         assert_eq!(app.settings.sheet, "A4");
         assert!(!app.can_export());
+    }
+
+    fn pattern_file(dir: &tempfile::TempDir, name: &str, punched: bool) -> PathBuf {
+        let mut p = Pattern::new(12);
+        p.set(0, 0, punched);
+        let path = dir.path().join(name);
+        std::fs::write(&path, format_pattern(&p, "")).unwrap();
+        path
+    }
+
+    #[test]
+    fn changes_are_tracked_against_the_last_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = PunchCardApp::new(None);
+        assert!(!app.is_dirty(), "a new card has nothing to save");
+        app.change(|p| p.set(0, 0, true));
+        assert!(app.is_dirty());
+        app.undo();
+        assert!(!app.is_dirty(), "undo back to the saved state");
+        app.notes = "yarn".into();
+        assert!(app.is_dirty(), "notes count too");
+        app.write_pattern(dir.path().join("a.punch"));
+        assert!(!app.is_dirty(), "saved");
+    }
+
+    #[test]
+    fn open_and_new_are_clean_import_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.open_path(pattern_file(&dir, "a.punch", true));
+        assert!(!app.is_dirty());
+        app.change(|p| p.set(1, 1, true));
+        app.new_pattern();
+        assert!(!app.is_dirty());
+        let (_d, chart) = temp_file("example.chart", EXAMPLE);
+        app.import_path(chart);
+        assert!(app.is_dirty(), "an import is unsaved work");
     }
 }
