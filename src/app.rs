@@ -482,7 +482,7 @@ impl PunchCardApp {
                 return;
             }
         }
-        self.status = Some(match paths.as_slice() {
+        let mut status = match paths.as_slice() {
             [one] => format!("Exported {}", one.display()),
             _ => {
                 let names: Vec<String> = paths
@@ -498,7 +498,20 @@ impl PunchCardApp {
                     names.join(", ")
                 )
             }
-        });
+        };
+        let stale: Vec<String> = stale_card_files(&chosen, cards.len())
+            .iter()
+            .filter_map(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .collect();
+        if !stale.is_empty() {
+            status.push_str(&format!(
+                ". Card files from an older export are still in the folder: {}. Delete them, \
+                 so that you do not cut them by mistake.",
+                stale.join(", ")
+            ));
+        }
+        self.status = Some(status);
     }
 
     fn export_pdf(&mut self) {
@@ -1407,14 +1420,27 @@ fn card_file_paths(chosen: &Path, cards: usize) -> Vec<PathBuf> {
     if cards == 1 {
         return vec![chosen.to_path_buf()];
     }
+    (1..=cards).map(|n| numbered_path(chosen, n)).collect()
+}
+
+/// Numbered card files `<stem>-<n>.<ext>` from an older export that this export of `cards`
+/// cards does not replace. The user could cut such a file by mistake.
+fn stale_card_files(chosen: &Path, cards: usize) -> Vec<PathBuf> {
+    let first = if cards == 1 { 1 } else { cards + 1 };
+    (first..)
+        .map(|n| numbered_path(chosen, n))
+        .take_while(|path| path.exists())
+        .collect()
+}
+
+/// `<stem>-<n>.<ext>` next to `chosen`.
+fn numbered_path(chosen: &Path, n: usize) -> PathBuf {
     let stem = chosen.file_stem().unwrap_or_default().to_string_lossy();
     let extension = chosen
         .extension()
         .map(|e| format!(".{}", e.to_string_lossy()))
         .unwrap_or_default();
-    (1..=cards)
-        .map(|n| chosen.with_file_name(format!("{stem}-{n}{extension}")))
-        .collect()
+    chosen.with_file_name(format!("{stem}-{n}{extension}"))
 }
 
 /// The existing file that Save As would overwrite without the dialog having asked: the user
@@ -1840,6 +1866,23 @@ mod tests {
         app.cancel_import();
         assert_eq!(app.settings.sheet, "A4");
         assert!(!app.can_export());
+    }
+
+    #[test]
+    fn older_card_files_beyond_this_export_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("scarf.dxf");
+        for n in 1..=4 {
+            std::fs::write(dir.path().join(format!("scarf-{n}.dxf")), "").unwrap();
+        }
+        let name = |n: usize| dir.path().join(format!("scarf-{n}.dxf"));
+        assert_eq!(stale_card_files(&chosen, 3), vec![name(4)]);
+        assert_eq!(stale_card_files(&chosen, 4), Vec::<PathBuf>::new());
+        // One card writes scarf.dxf: all numbered files are from an older export.
+        assert_eq!(
+            stale_card_files(&chosen, 1),
+            (1..=4).map(name).collect::<Vec<_>>()
+        );
     }
 
     #[test]
