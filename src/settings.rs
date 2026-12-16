@@ -17,6 +17,8 @@ pub struct AppSettings {
     pub margin: f64,
     pub loop_rows: bool,
     pub holes_as_polygons: bool,
+    /// Ask GitHub for a newer release at launch (release builds only).
+    pub check_updates: bool,
 }
 
 impl Default for AppSettings {
@@ -27,6 +29,7 @@ impl Default for AppSettings {
             margin: 5.0,
             loop_rows: true,
             holes_as_polygons: false,
+            check_updates: true,
         }
     }
 }
@@ -186,5 +189,29 @@ mod tests {
         assert_eq!(s, AppSettings::default());
         assert_eq!(warnings.len(), 1);
         assert!(dir.path().join("settings.toml.bak").exists());
+    }
+
+    #[test]
+    fn check_updates_defaults_to_on_and_round_trips() {
+        assert!(AppSettings::default().check_updates);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let s = AppSettings {
+            check_updates: false,
+            ..Default::default()
+        };
+        save_to(&path, &s).unwrap();
+        let (loaded, warnings) = load_from(&path);
+        assert!(warnings.is_empty());
+        assert!(!loaded.check_updates);
+    }
+
+    #[test]
+    fn old_settings_file_without_the_key_checks_for_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "sheet = \"A3\"\n").unwrap();
+        let (loaded, _) = load_from(&path);
+        assert!(loaded.check_updates);
     }
 }
