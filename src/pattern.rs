@@ -1,5 +1,6 @@
 //! The pattern grid and its plain-text file format.
 
+use std::ops::Range;
 use std::path::PathBuf;
 
 use crate::geometry::{COLUMNS, LOOP_ROWS, MIN_PATTERN_ROWS};
@@ -83,6 +84,58 @@ impl Pattern {
             rows.extend_from_slice(&self.rows[..LOOP_ROWS.min(self.rows.len())]);
         }
         rows
+    }
+
+    /// One card per range of pattern rows. Each card except the last gets copies of the
+    /// first `LOOP_ROWS` rows of the next card (joining rows). The last card gets copies of
+    /// rows 1–4 with `with_loop`.
+    pub fn cards(&self, ranges: &[Range<usize>], with_loop: bool) -> Vec<Card> {
+        ranges
+            .iter()
+            .enumerate()
+            .map(|(i, range)| {
+                let copies_from = match ranges.get(i + 1) {
+                    Some(next) => Some(next.start),
+                    None => with_loop.then_some(0),
+                };
+                let mut rows = self.rows[range.clone()].to_vec();
+                if let Some(from) = copies_from {
+                    let end = (from + LOOP_ROWS).min(self.rows.len());
+                    rows.extend_from_slice(&self.rows[from..end]);
+                }
+                Card {
+                    rows,
+                    first_row: range.start,
+                    own_rows: range.len(),
+                    copies_from: copies_from.unwrap_or(0),
+                }
+            })
+            .collect()
+    }
+}
+
+/// One card of the pattern: its own rows, then copied rows (joining rows or loop rows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Card {
+    /// All rows on the card.
+    pub rows: Vec<Row>,
+    /// 0-based pattern index of the first own row.
+    pub first_row: usize,
+    /// Number of own rows; `rows[own_rows..]` are copies.
+    pub own_rows: usize,
+    /// 0-based pattern index of the row that the first copy repeats.
+    pub copies_from: usize,
+}
+
+impl Card {
+    /// Row number for card row `r` (1-based, as in the whole pattern), and `true` for a
+    /// copied row.
+    pub fn label(&self, r: usize) -> (usize, bool) {
+        if r < self.own_rows {
+            (self.first_row + r + 1, false)
+        } else {
+            (self.copies_from + r - self.own_rows + 1, true)
+        }
     }
 }
 
@@ -190,6 +243,56 @@ pub(crate) fn parsed_from_rows(mut rows: Vec<Row>, notes: String) -> Result<Pars
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pattern where row `i` has only column `i % COLUMNS` punched.
+    fn numbered(rows: usize) -> Pattern {
+        let mut p = Pattern::new(rows);
+        for r in 0..rows {
+            p.set(r, r % COLUMNS, true);
+        }
+        p
+    }
+
+    #[test]
+    fn split_cards_get_joining_rows_from_the_next_card() {
+        let p = numbered(120);
+        let cards = p.cards(&[0..53, 53..106, 106..120], true);
+        assert_eq!(cards.len(), 3);
+        assert_eq!(cards[0].rows.len(), 57);
+        assert_eq!(cards[0].rows[..53], p.rows()[..53]);
+        assert_eq!(cards[0].rows[53..], p.rows()[53..57]);
+        assert_eq!(cards[1].rows[..53], p.rows()[53..106]);
+        assert_eq!(cards[1].rows[53..], p.rows()[106..110]);
+        assert_eq!(cards[2].rows.len(), 18);
+        assert_eq!(cards[2].rows[14..], p.rows()[0..4]);
+        assert_eq!(cards[1].label(0), (54, false));
+        assert_eq!(cards[1].label(52), (106, false));
+        assert_eq!(cards[1].label(53), (107, true));
+        assert_eq!(cards[1].label(56), (110, true));
+        assert_eq!(cards[2].label(14), (1, true));
+    }
+
+    #[test]
+    fn without_loop_only_the_last_card_has_no_copies() {
+        let p = numbered(110);
+        let cards = p.cards(&[0..53, 53..110], false);
+        assert_eq!(cards[0].rows.len(), 57);
+        assert_eq!(cards[0].own_rows, 53);
+        assert_eq!(cards[1].rows.len(), 57);
+        assert_eq!(cards[1].own_rows, 57);
+    }
+
+    #[test]
+    fn one_range_is_the_card_of_today() {
+        let p = numbered(24);
+        for with_loop in [true, false] {
+            let cards = p.cards(&[0..24], with_loop);
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].rows, p.card_rows(with_loop));
+            assert_eq!(cards[0].label(23), (24, false));
+        }
+        assert_eq!(p.cards(&[0..24], true)[0].label(24), (1, true));
+    }
 
     #[test]
     fn pattern_extension_is_added_only_when_missing() {
