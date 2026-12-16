@@ -34,6 +34,8 @@ pub struct PunchCardApp {
     menu_row: Option<usize>,
     status: Option<String>,
     test_all_positions: bool,
+    /// Free text saved with the pattern and printed on the PDF.
+    notes: String,
     settings_open: bool,
     shown_title: String,
 }
@@ -60,6 +62,7 @@ impl PunchCardApp {
             menu_row: None,
             status,
             test_all_positions: false,
+            notes: String::new(),
             settings_open: false,
             shown_title: String::new(),
         }
@@ -112,6 +115,7 @@ impl PunchCardApp {
 
     fn new_pattern(&mut self) {
         self.change(|p| *p = Pattern::new(DEFAULT_PATTERN_ROWS));
+        self.notes.clear();
         self.file_path = None;
         self.status = None;
     }
@@ -127,10 +131,12 @@ impl PunchCardApp {
             .map_err(|e| e.to_string())
             .and_then(|text| parse_pattern(&text));
         match result {
-            Ok((pattern, padded)) => {
-                self.change(|p| *p = pattern);
-                self.status =
-                    padded.then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
+            Ok(parsed) => {
+                self.change(|p| *p = parsed.pattern);
+                self.notes = parsed.notes;
+                self.status = parsed
+                    .padded
+                    .then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
                 self.file_path = Some(path);
             }
             Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
@@ -156,7 +162,7 @@ impl PunchCardApp {
     }
 
     fn write_pattern(&mut self, path: PathBuf) {
-        match std::fs::write(&path, format_pattern(&self.pattern)) {
+        match std::fs::write(&path, format_pattern(&self.pattern, &self.notes)) {
             Ok(()) => {
                 self.status = Some(format!("Saved {}", path.display()));
                 self.file_path = Some(path);

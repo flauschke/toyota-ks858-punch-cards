@@ -85,11 +85,34 @@ impl Pattern {
 }
 
 const FILE_HEADER: &str = "# KS858 punch card pattern, X = hole";
+const NOTE_PREFIX: &str = "# Note:";
 
-/// Text file: a header comment, then one line per row, `X` = hole, `.` = no hole.
-pub fn format_pattern(p: &Pattern) -> String {
+/// A pattern file as read from disk.
+#[derive(Debug, PartialEq)]
+pub struct ParsedPattern {
+    pub pattern: Pattern,
+    /// Free text, lines joined with `\n`. Empty if the file has no notes.
+    pub notes: String,
+    /// `true` when empty rows were added to reach `MIN_PATTERN_ROWS`.
+    pub padded: bool,
+}
+
+/// Text file: a header comment, one `# Note:` line per notes line, then one line per
+/// row, `X` = hole, `.` = no hole.
+pub fn format_pattern(p: &Pattern, notes: &str) -> String {
     let mut text = String::from(FILE_HEADER);
     text.push('\n');
+    if !notes.is_empty() {
+        for line in notes.lines() {
+            let line = line.trim_end();
+            text.push_str(NOTE_PREFIX);
+            if !line.is_empty() {
+                text.push(' ');
+                text.push_str(line);
+            }
+            text.push('\n');
+        }
+    }
     for row in p.rows() {
         text.extend(row.iter().map(|&on| if on { 'X' } else { '.' }));
         text.push('\n');
@@ -97,13 +120,19 @@ pub fn format_pattern(p: &Pattern) -> String {
     text
 }
 
-/// Reads a pattern file. The `bool` is `true` when empty rows were added to reach
-/// `MIN_PATTERN_ROWS`. Blank lines and lines starting with `#` are ignored.
-pub fn parse_pattern(text: &str) -> Result<(Pattern, bool), String> {
+/// Reads a pattern file. Blank lines and lines starting with `#` are ignored, except
+/// `# Note:` lines, which give the notes.
+pub fn parse_pattern(text: &str) -> Result<ParsedPattern, String> {
     // Editors on Windows may start the file with a UTF-8 byte order mark.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows = Vec::new();
+    let mut notes = Vec::new();
     for (index, line) in text.lines().enumerate() {
+        if let Some(note) = line.trim_start().strip_prefix(NOTE_PREFIX) {
+            let note = note.strip_prefix(' ').unwrap_or(note);
+            notes.push(note.trim_end());
+            continue;
+        }
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -132,7 +161,11 @@ pub fn parse_pattern(text: &str) -> Result<(Pattern, bool), String> {
     if padded {
         rows.resize(MIN_PATTERN_ROWS, [false; COLUMNS]);
     }
-    Ok((Pattern { rows }, padded))
+    Ok(ParsedPattern {
+        pattern: Pattern { rows },
+        notes: notes.join("\n"),
+        padded,
+    })
 }
 
 #[cfg(test)]
@@ -191,16 +224,19 @@ mod tests {
         let mut p = Pattern::new(14);
         p.set(0, 0, true);
         p.set(13, 11, true);
-        let text = format_pattern(&p);
+        let text = format_pattern(&p, "");
         assert_eq!(text.lines().nth(1), Some("X..........."));
-        assert_eq!(parse_pattern(&text), Ok((p, false)));
+        let parsed = parse_pattern(&text).unwrap();
+        assert_eq!(parsed.pattern, p);
+        assert!(!parsed.padded);
     }
 
     #[test]
     fn parse_tolerates_hand_edited_files() {
         let text = "# comment\r\n  x...........  \r\n\r\n............\r\n";
-        let (p, padded) = parse_pattern(text).unwrap();
-        assert!(padded);
+        let parsed = parse_pattern(text).unwrap();
+        let p = parsed.pattern;
+        assert!(parsed.padded);
         assert_eq!(p.len(), 12);
         assert!(p.get(0, 0) && !p.get(1, 0));
     }
@@ -208,8 +244,31 @@ mod tests {
     #[test]
     fn parse_accepts_utf8_bom() {
         let text = "\u{feff}# KS858 punch card pattern, X = hole\nX...........\n";
-        let (p, _) = parse_pattern(text).unwrap();
+        let p = parse_pattern(text).unwrap().pattern;
         assert!(p.get(0, 0));
+    }
+
+    #[test]
+    fn notes_round_trip() {
+        let p = Pattern::new(12);
+        let notes = "Main yarn grey\n\n  Tension 6 (Mütze)\nX...........";
+        let text = format_pattern(&p, notes);
+        assert!(text.contains("# Note: Main yarn grey\n# Note:\n# Note:   Tension 6 (Mütze)\n"));
+        let parsed = parse_pattern(&text).unwrap();
+        assert_eq!(parsed.pattern, p);
+        assert_eq!(parsed.notes, notes);
+        assert!(!parsed.padded);
+    }
+
+    #[test]
+    fn other_comments_are_not_notes() {
+        let parsed = parse_pattern("# comment\n#Note: no\n# Note: yes\nX...........\n").unwrap();
+        assert_eq!(parsed.notes, "yes");
+    }
+
+    #[test]
+    fn empty_notes_write_no_note_lines() {
+        assert!(!format_pattern(&Pattern::new(12), "").contains("# Note"));
     }
 
     #[test]
