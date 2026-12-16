@@ -1,0 +1,59 @@
+# KS858 Punch Card Designer
+
+A desktop app to make 12-stitch punch cards for the Toyota KS858 knitting machine.
+
+Click the holes of your pattern on a grid. The app adds the card outline, the feed holes and
+the corner holes, and exports:
+
+- **DXF** for a cutting plotter (ASCII DXF R12, mm, one layer per hole type).
+- **PDF** at 1:1 scale, to print and cut or punch by hand. The page shows row numbers, the file
+  name, the date, your notes and a 100 mm test ruler.
+
+Runs offline on Linux (Debian). Written in Rust with egui.
+
+## Build and run
+
+You need a Rust toolchain, Rust 1.95 or newer (install it with `rustup`).
+
+```sh
+cargo run --release
+```
+
+The binary is `target/release/knitting-punch-cards`.
+
+## Use
+
+- **Click** a position to punch or clear it. **Drag** to paint.
+- **Right-click** a row to insert or delete a row.
+- **Mouse wheel** zooms, **middle-drag** pans.
+- **Loop** (on by default) adds rows 1–4 again at the bottom, so you can join the card into a
+  loop.
+- **Sheet** sets the paper or mat size and with it the maximum number of rows.
+- **Settings…** holds all card dimensions. The defaults come from a real KS858 card. Check them
+  with a test print before you cut your first card.
+
+### Printing the PDF
+
+Print at **actual size / 100 %**, not "fit to page". Measure the ruler on the printout: it must
+be 100 mm long. If it is not, the card will not feed in the machine.
+
+### Test plot
+
+"Test: all positions" exports every hole position. Plot or print it on paper and put a real card
+on top against a light, to check the dimensions.
+
+## Files
+
+- **Patterns** are plain text (`.txt`): one line per row, 12 characters, `X` = hole,
+  `.` = no hole. Lines that start with `# Note:` hold the notes for the PDF. Other lines that
+  start with `#` are comments. You can edit the files by hand.
+- **Settings** are saved in `~/.config/knitting-punch-cards/settings.toml`.
+
+## Development
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+See `AGENTS.md` for the code map and the project rules.
