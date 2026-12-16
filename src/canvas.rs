@@ -81,10 +81,10 @@ pub fn cells_on_segment(
     for i in 0..=samples {
         let t = i as f64 / samples as f64;
         let p = (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t);
-        if let Some(cell) = cell_at(d, p, pattern_rows) {
-            if !cells.contains(&cell) {
-                cells.push(cell);
-            }
+        if let Some(cell) = cell_at(d, p, pattern_rows)
+            && !cells.contains(&cell)
+        {
+            cells.push(cell);
         }
     }
     cells

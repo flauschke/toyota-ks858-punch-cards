@@ -77,10 +77,15 @@ mod tests {
     fn round_trip_creates_dir() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub/settings.toml");
-        let mut s = AppSettings::default();
-        s.margin = 8.0;
-        s.dimensions.row_pitch = 4.97;
-        s.holes_as_polygons = true;
+        let s = AppSettings {
+            margin: 8.0,
+            dimensions: CardDimensions {
+                row_pitch: 4.97,
+                ..CardDimensions::default()
+            },
+            holes_as_polygons: true,
+            ..AppSettings::default()
+        };
         save_to(&path, &s).unwrap();
         assert_eq!(load_from(&path), s);
     }

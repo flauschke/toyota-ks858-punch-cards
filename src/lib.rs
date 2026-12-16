@@ -1,3 +1,4 @@
+pub mod app;
 pub mod canvas;
 pub mod dxf_writer;
 pub mod geometry;

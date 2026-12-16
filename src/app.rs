@@ -1,0 +1,663 @@
+//! The main window: top bar, side panel, card canvas and settings window.
+
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, Color32, Key, KeyboardShortcut, Modifiers, PointerButton, RichText, Vec2,
+};
+
+use crate::canvas::{cell_at, cells_on_segment, draw_card};
+use crate::dxf_writer::{DxfOptions, write_dxf};
+use crate::geometry::{
+    COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
+};
+use crate::history::History;
+use crate::pattern::{Pattern, format_pattern, parse_pattern};
+use crate::settings::{AppSettings, load_from, save_to};
+use crate::sheet::{SHEET_FORMATS, max_pattern_rows, max_total_rows, row_status, sheet_by_name};
+
+const APP_NAME: &str = "KS858 Punch Card Designer";
+const ERROR_COLOR: Color32 = Color32::from_rgb(0xff, 0x7b, 0x72);
+
+pub struct PunchCardApp {
+    settings: AppSettings,
+    saved_settings: AppSettings,
+    settings_path: Option<PathBuf>,
+    pattern: Pattern,
+    history: History,
+    file_path: Option<PathBuf>,
+    zoom: f32,
+    pan: Vec2,
+    /// Active paint stroke: value to paint and the last pointer position in mm.
+    drag: Option<(bool, (f64, f64))>,
+    /// Pattern row the open right-click menu belongs to.
+    menu_row: Option<usize>,
+    status: Option<String>,
+    test_all_positions: bool,
+    settings_open: bool,
+    shown_title: String,
+}
+
+impl PunchCardApp {
+    pub fn new(settings_path: Option<PathBuf>) -> Self {
+        let settings = settings_path.as_deref().map(load_from).unwrap_or_default();
+        Self {
+            saved_settings: settings.clone(),
+            settings,
+            settings_path,
+            pattern: Pattern::new(DEFAULT_PATTERN_ROWS),
+            history: History::default(),
+            file_path: None,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+            drag: None,
+            menu_row: None,
+            status: None,
+            test_all_positions: false,
+            settings_open: false,
+            shown_title: String::new(),
+        }
+    }
+
+    /// Most card rows on the selected sheet (`None`: card does not fit or bad dimensions).
+    fn max_total(&self) -> Option<usize> {
+        let sheet = sheet_by_name(&self.settings.sheet);
+        max_total_rows(&sheet, self.settings.margin, &self.settings.dimensions)
+    }
+
+    /// Most pattern rows the user may add up to (never below the current count,
+    /// so a pattern that is too long for the sheet is not cut by a widget).
+    fn row_limit(&self) -> usize {
+        self.max_total()
+            .map(|m| max_pattern_rows(m, self.settings.loop_rows))
+            .unwrap_or(0)
+            .max(MIN_PATTERN_ROWS)
+    }
+
+    /// Records an undo step, then applies `change` to the pattern.
+    fn change(&mut self, change: impl FnOnce(&mut Pattern)) {
+        let before = self.pattern.clone();
+        change(&mut self.pattern);
+        if self.pattern != before {
+            self.history.record(before);
+        }
+    }
+
+    fn undo(&mut self) {
+        if let Some(p) = self.history.undo(&self.pattern) {
+            self.pattern = p;
+        }
+    }
+
+    fn redo(&mut self) {
+        if let Some(p) = self.history.redo(&self.pattern) {
+            self.pattern = p;
+        }
+    }
+
+    fn can_export(&self) -> bool {
+        let status = row_status(
+            self.pattern.len(),
+            self.settings.loop_rows,
+            self.max_total(),
+        );
+        status.fits && self.settings.dimensions.validate().is_ok()
+    }
+
+    fn new_pattern(&mut self) {
+        self.change(|p| *p = Pattern::new(DEFAULT_PATTERN_ROWS));
+        self.file_path = None;
+        self.status = None;
+    }
+
+    fn open(&mut self) {
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pattern", &["txt"])
+            .pick_file()
+        else {
+            return;
+        };
+        let result = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse_pattern(&text));
+        match result {
+            Ok((pattern, padded)) => {
+                self.change(|p| *p = pattern);
+                self.status =
+                    padded.then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
+                self.file_path = Some(path);
+            }
+            Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    fn save(&mut self) {
+        match self.file_path.clone() {
+            Some(path) => self.write_pattern(path),
+            None => self.save_as(),
+        }
+    }
+
+    fn save_as(&mut self) {
+        let name = self.file_stem().unwrap_or_else(|| "pattern".into()) + ".txt";
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("Pattern", &["txt"])
+            .set_file_name(name)
+            .save_file()
+        {
+            self.write_pattern(path);
+        }
+    }
+
+    fn write_pattern(&mut self, path: PathBuf) {
+        match std::fs::write(&path, format_pattern(&self.pattern)) {
+            Ok(()) => {
+                self.status = Some(format!("Saved {}", path.display()));
+                self.file_path = Some(path);
+            }
+            Err(e) => self.status = Some(format!("Cannot save {}: {e}", path.display())),
+        }
+    }
+
+    fn export(&mut self) {
+        if !self.can_export() {
+            return;
+        }
+        let name = self.file_stem().unwrap_or_else(|| "punch-card".into()) + ".dxf";
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("DXF", &["dxf"])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return;
+        };
+        let mut rows = self.pattern.card_rows(self.settings.loop_rows);
+        if self.test_all_positions {
+            rows.fill([true; COLUMNS]);
+        }
+        let options = DxfOptions {
+            holes_as_polygons: self.settings.holes_as_polygons,
+        };
+        let sheet = sheet_by_name(&self.settings.sheet);
+        let text = write_dxf(&self.settings.dimensions, &rows, &sheet, options);
+        self.status = Some(match std::fs::write(&path, text) {
+            Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => format!("Cannot export {}: {e}", path.display()),
+        });
+    }
+
+    fn file_stem(&self) -> Option<String> {
+        self.file_path
+            .as_ref()
+            .and_then(|p| p.file_stem())
+            .map(|s| s.to_string_lossy().into_owned())
+    }
+
+    fn shortcuts(&mut self, ui: &mut egui::Ui) {
+        let cmd = |key| KeyboardShortcut::new(Modifiers::COMMAND, key);
+        let cmd_shift = |key| KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, key);
+        let (redo, undo, save) = ui.input_mut(|i| {
+            let redo = i.consume_shortcut(&cmd_shift(Key::Z)) || i.consume_shortcut(&cmd(Key::Y));
+            let undo = i.consume_shortcut(&cmd(Key::Z));
+            let save = i.consume_shortcut(&cmd(Key::S));
+            (redo, undo, save)
+        });
+        if redo {
+            self.redo();
+        }
+        if undo {
+            self.undo();
+        }
+        if save {
+            self.save();
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            if ui.button("New").clicked() {
+                self.new_pattern();
+            }
+            if ui.button("Open…").clicked() {
+                self.open();
+            }
+            if ui.button("Save").clicked() {
+                self.save();
+            }
+            if ui.button("Save as…").clicked() {
+                self.save_as();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.can_export(), egui::Button::new("Export DXF…"))
+                .clicked()
+            {
+                self.export();
+            }
+            ui.separator();
+            if ui
+                .add_enabled(self.history.can_undo(), egui::Button::new("Undo"))
+                .clicked()
+            {
+                self.undo();
+            }
+            if ui
+                .add_enabled(self.history.can_redo(), egui::Button::new("Redo"))
+                .clicked()
+            {
+                self.redo();
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Settings…").clicked() {
+                    self.settings_open = true;
+                }
+            });
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.heading("Card");
+        ui.add_space(6.0);
+
+        egui::Grid::new("card_grid")
+            .num_columns(2)
+            .spacing([8.0, 8.0])
+            .show(ui, |ui| {
+                ui.label("Sheet");
+                egui::ComboBox::from_id_salt("sheet")
+                    .width(150.0)
+                    .selected_text(self.settings.sheet.clone())
+                    .show_ui(ui, |ui| {
+                        for sheet in SHEET_FORMATS {
+                            let fits = max_total_rows(
+                                &sheet,
+                                self.settings.margin,
+                                &self.settings.dimensions,
+                            )
+                            .is_some();
+                            let label = if fits {
+                                sheet.name.to_string()
+                            } else {
+                                format!("{} (too narrow)", sheet.name)
+                            };
+                            let selected = self.settings.sheet == sheet.name;
+                            if ui
+                                .add_enabled(fits, egui::Button::selectable(selected, label))
+                                .clicked()
+                            {
+                                self.settings.sheet = sheet.name.to_string();
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Margin");
+                ui.add(
+                    egui::DragValue::new(&mut self.settings.margin)
+                        .range(0.0..=50.0)
+                        .speed(0.1)
+                        .max_decimals(1)
+                        .suffix(" mm"),
+                );
+                ui.end_row();
+
+                let limit = self.row_limit();
+                ui.label("Pattern rows");
+                let mut rows = self.pattern.len();
+                let upper = limit.max(rows);
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut rows)
+                            .range(MIN_PATTERN_ROWS..=upper)
+                            .speed(0.2),
+                    )
+                    .changed()
+                {
+                    self.change(|p| p.resize(rows, upper));
+                }
+                ui.end_row();
+
+                ui.label("");
+                ui.horizontal(|ui| {
+                    let len = self.pattern.len();
+                    if ui
+                        .add_enabled(len > MIN_PATTERN_ROWS, egui::Button::new("− row"))
+                        .clicked()
+                    {
+                        self.change(|p| p.resize(len - 1, len));
+                    }
+                    if ui
+                        .add_enabled(len < limit, egui::Button::new("+ row"))
+                        .clicked()
+                    {
+                        self.change(|p| p.resize(len + 1, limit));
+                    }
+                });
+                ui.end_row();
+            });
+        ui.label(
+            RichText::new(format!(
+                "{MIN_PATTERN_ROWS} … {} on this sheet",
+                self.row_limit()
+            ))
+            .small()
+            .weak(),
+        );
+        ui.add_space(4.0);
+        ui.checkbox(
+            &mut self.settings.loop_rows,
+            "Loop: add rows 1–4 again at the bottom",
+        );
+
+        ui.separator();
+        let status = row_status(
+            self.pattern.len(),
+            self.settings.loop_rows,
+            self.max_total(),
+        );
+        let max_text = status.max_total.map_or("–".to_string(), |m| m.to_string());
+        ui.horizontal(|ui| {
+            ui.label("Rows on card");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let text = RichText::new(format!("{} / {max_text} max", status.total)).strong();
+                ui.label(if status.fits {
+                    text
+                } else {
+                    text.color(ERROR_COLOR)
+                });
+            });
+        });
+        if !status.fits {
+            ui.label(
+                RichText::new(
+                    "Does not fit on the sheet. Remove rows or pick a larger sheet. Export is disabled.",
+                )
+                .color(ERROR_COLOR),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.label("Card length");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let length = card_length(&self.settings.dimensions, status.total);
+                ui.label(RichText::new(format!("{length:.1} mm")).strong());
+            });
+        });
+
+        ui.separator();
+        if ui.button("Clear all").clicked() {
+            self.change(Pattern::clear);
+        }
+        ui.checkbox(&mut self.test_all_positions, "Test: all positions");
+        ui.label(
+            RichText::new("Export only, for a pen test plot on paper.")
+                .small()
+                .weak(),
+        );
+
+        if let Err(e) = self.settings.dimensions.validate() {
+            ui.separator();
+            ui.label(RichText::new(format!("Card dimensions: {e}")).color(ERROR_COLOR));
+        }
+        if let Some(status) = &self.status {
+            ui.separator();
+            ui.label(RichText::new(status).small());
+        }
+    }
+
+    fn canvas(&mut self, ui: &mut egui::Ui) {
+        let dims = self.settings.dimensions.clone();
+        if dims.validate().is_err() {
+            ui.centered_and_justified(|ui| ui.label("Fix the card dimensions in Settings."));
+            return;
+        }
+        let card_rows = self.pattern.card_rows(self.settings.loop_rows);
+        let (out, view) = draw_card(
+            ui,
+            &dims,
+            self.pattern.rows(),
+            &card_rows,
+            self.zoom,
+            self.pan,
+        );
+        let response = &out.response;
+        let pattern_rows = self.pattern.len();
+
+        // Paint with the primary button: the first cell decides punch or clear.
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+        match response.interact_pointer_pos() {
+            Some(pos) if primary_down && response.is_pointer_button_down_on() => {
+                let mm = view.to_mm(pos);
+                match self.drag {
+                    None => {
+                        if let Some((r, c)) = cell_at(&dims, mm, pattern_rows) {
+                            let value = !self.pattern.get(r, c);
+                            self.change(|p| p.set(r, c, value));
+                            self.drag = Some((value, mm));
+                        }
+                    }
+                    Some((value, last)) => {
+                        for (r, c) in cells_on_segment(&dims, last, mm, pattern_rows) {
+                            self.pattern.set(r, c, value);
+                        }
+                        self.drag = Some((value, mm));
+                    }
+                }
+            }
+            _ => self.drag = None,
+        }
+
+        // Zoom around the pointer with the mouse wheel.
+        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+        if let (Some(pointer), true) = (response.hover_pos(), scroll != 0.0) {
+            let new_zoom = (self.zoom * (scroll / 200.0).exp()).clamp(0.5, 8.0);
+            let mm = view.to_mm(pointer);
+            let fit_origin = view.origin - self.pan;
+            let fit_scale = view.scale / self.zoom;
+            let mm_vec = Vec2::new(mm.0 as f32, mm.1 as f32);
+            self.pan = pointer - fit_origin - mm_vec * fit_scale * new_zoom;
+            self.zoom = new_zoom;
+        }
+        // Pan with the middle button; double-click it to reset.
+        if response.dragged_by(PointerButton::Middle) {
+            self.pan += response.drag_delta();
+        }
+        if response.double_clicked_by(PointerButton::Middle) {
+            self.zoom = 1.0;
+            self.pan = Vec2::ZERO;
+        }
+
+        if response.secondary_clicked() {
+            self.menu_row = out.hovered_row;
+        }
+        let limit = self.row_limit();
+        let menu_row = self.menu_row;
+        let mut action = None;
+        response.context_menu(|ui| match menu_row {
+            Some(row) => {
+                ui.label(RichText::new(format!("Row {}", row + 1)).weak());
+                if ui
+                    .add_enabled(
+                        self.pattern.len() < limit,
+                        egui::Button::new("Insert row above"),
+                    )
+                    .clicked()
+                {
+                    action = Some((row, true));
+                    ui.close();
+                }
+                if ui
+                    .add_enabled(
+                        self.pattern.len() > MIN_PATTERN_ROWS,
+                        egui::Button::new("Delete row"),
+                    )
+                    .clicked()
+                {
+                    action = Some((row, false));
+                    ui.close();
+                }
+            }
+            None => {
+                ui.label("Right-click on a pattern row.");
+            }
+        });
+        match action {
+            Some((row, true)) => self.change(|p| {
+                p.insert_row(row, limit);
+            }),
+            Some((row, false)) => self.change(|p| {
+                p.delete_row(row);
+            }),
+            None => {}
+        }
+    }
+
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.settings_open;
+        let settings = &mut self.settings;
+        egui::Window::new("Settings")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                egui::CollapsingHeader::new("Card dimensions")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new("All values in mm, centre to centre. Defaults: your KS858 sample card.")
+                                .small()
+                                .weak(),
+                        );
+                        dimensions_grid(ui, &mut settings.dimensions);
+                        if ui.button("Reset to defaults").clicked() {
+                            settings.dimensions = CardDimensions::default();
+                        }
+                        if let Err(e) = settings.dimensions.validate() {
+                            ui.label(RichText::new(e).color(ERROR_COLOR));
+                        }
+                    });
+                egui::CollapsingHeader::new("DXF export")
+                    .default_open(true)
+                    .show(ui, |ui| {
+                        ui.checkbox(&mut settings.holes_as_polygons, "Write holes as polygons");
+                        ui.label(
+                            RichText::new(
+                                "Compatibility mode for cutter software that does not read circles. Off: true circles.",
+                            )
+                            .small()
+                            .weak(),
+                        );
+                    });
+            });
+        self.settings_open = open;
+    }
+
+    fn persist_settings(&mut self, ui: &egui::Ui) {
+        if self.settings == self.saved_settings || ui.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        self.saved_settings = self.settings.clone();
+        if let Some(path) = &self.settings_path
+            && let Err(e) = save_to(path, &self.settings)
+        {
+            self.status = Some(format!("Cannot save settings: {e}"));
+        }
+    }
+
+    fn update_title(&mut self, ui: &egui::Ui) {
+        let name = self.file_stem().unwrap_or_else(|| "untitled".into());
+        let title = format!("{APP_NAME} — {name}");
+        if title != self.shown_title {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.shown_title = title;
+        }
+    }
+}
+
+fn dimensions_grid(ui: &mut egui::Ui, d: &mut CardDimensions) {
+    let CardDimensions {
+        width,
+        narrow_width,
+        narrow_length,
+        corner_cut,
+        pattern_hole_diameter,
+        column_pitch,
+        first_column_x,
+        row_pitch,
+        first_row_y,
+        feed_hole_diameter,
+        feed_hole_x,
+        corner_hole_diameter,
+        corner_hole_x,
+        corner_hole_y1,
+        corner_hole_y2,
+    } = d;
+    let fields: [(&str, &mut f64); 15] = [
+        ("Card width", width),
+        ("Narrow end: width", narrow_width),
+        ("Narrow end: length", narrow_length),
+        ("Corner cut (45°)", corner_cut),
+        ("Pattern hole diameter", pattern_hole_diameter),
+        ("Column pitch", column_pitch),
+        ("First column from long edge", first_column_x),
+        ("Row pitch", row_pitch),
+        ("First row from end edge", first_row_y),
+        ("Feed hole diameter", feed_hole_diameter),
+        ("Feed hole line from long edge", feed_hole_x),
+        ("Corner hole diameter", corner_hole_diameter),
+        ("Corner hole from narrow edge", corner_hole_x),
+        ("Corner hole 1 from end edge", corner_hole_y1),
+        ("Corner hole 2 from end edge", corner_hole_y2),
+    ];
+    egui::Grid::new("dimensions")
+        .num_columns(2)
+        .spacing([16.0, 4.0])
+        .show(ui, |ui| {
+            for (label, value) in fields {
+                ui.label(label);
+                ui.add(
+                    egui::DragValue::new(value)
+                        .speed(0.05)
+                        .range(0.0..=1000.0)
+                        .max_decimals(3)
+                        .suffix(" mm"),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+impl eframe::App for PunchCardApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.shortcuts(ui);
+        egui::Panel::top("top_bar").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.top_bar(ui);
+            ui.add_space(4.0);
+        });
+        egui::Panel::bottom("hints").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for hint in [
+                    "Click: punch / clear",
+                    "Drag: paint",
+                    "Right-click a row: insert / delete row",
+                    "Wheel: zoom",
+                    "Middle-drag: pan, double-click: reset",
+                ] {
+                    ui.label(RichText::new(hint).small().weak());
+                    ui.add_space(12.0);
+                }
+            });
+        });
+        egui::Panel::left("side_panel")
+            .resizable(false)
+            .exact_size(270.0)
+            .show(ui, |ui| self.side_panel(ui));
+        egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
+        let ctx = ui.ctx().clone();
+        self.settings_window(&ctx);
+        self.persist_settings(ui);
+        self.update_title(ui);
+    }
+}

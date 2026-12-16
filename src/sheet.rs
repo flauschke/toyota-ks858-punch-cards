@@ -43,7 +43,7 @@ pub fn sheet_by_name(name: &str) -> SheetFormat {
 /// sheet, or fewer than `MIN_PATTERN_ROWS` rows fit.
 pub fn max_total_rows(sheet: &SheetFormat, margin: f64, d: &CardDimensions) -> Option<usize> {
     d.validate().ok()?;
-    if !(margin >= 0.0) || sheet.width < d.width + 2.0 * margin {
+    if margin.is_nan() || margin < 0.0 || sheet.width < d.width + 2.0 * margin {
         return None;
     }
     let free = sheet.height - 2.0 * margin - 2.0 * d.first_row_y;
