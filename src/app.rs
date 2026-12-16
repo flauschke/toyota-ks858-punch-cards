@@ -53,6 +53,26 @@ enum ImportDialog {
     TooLong { sheets: Vec<SheetFormat> },
 }
 
+/// An action that replaces the current card or ends the app. With unsaved changes the app
+/// asks first.
+#[derive(Clone, Debug, PartialEq)]
+enum PendingAction {
+    New,
+    /// Open this file, or show the open dialog (`None`).
+    Open(Option<PathBuf>),
+    /// Import this StichArt chart, or show the import dialog (`None`).
+    Import(Option<PathBuf>),
+    Close,
+}
+
+/// A button in the unsaved-changes dialog.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ConfirmAnswer {
+    Save,
+    DontSave,
+    Cancel,
+}
+
 /// A button in the import dialog.
 enum ImportAction {
     Fill,
@@ -70,6 +90,12 @@ pub struct PunchCardApp {
     /// Pattern and notes as last saved or opened: the reference for "unsaved changes".
     saved_pattern: Pattern,
     saved_notes: String,
+    /// The action waiting for the answer to "save unsaved changes?".
+    confirm: Option<PendingAction>,
+    /// The window may close (nothing to lose, or the user answered).
+    allow_close: bool,
+    /// Send the close command in the next frame (after the user answered).
+    close_pending: bool,
     /// File name (without extension) of an imported `.chart` file. Used for the default
     /// file names while `file_path` is `None`.
     import_stem: Option<String>,
@@ -111,6 +137,9 @@ impl PunchCardApp {
             file_path: None,
             saved_pattern: Pattern::new(DEFAULT_PATTERN_ROWS),
             saved_notes: String::new(),
+            confirm: None,
+            allow_close: false,
+            close_pending: false,
             import_stem: None,
             import: None,
             zoom: 1.0,
@@ -178,6 +207,47 @@ impl PunchCardApp {
     /// `true` if the pattern or the notes changed since the last save, open or New.
     fn is_dirty(&self) -> bool {
         self.pattern != self.saved_pattern || self.notes != self.saved_notes
+    }
+
+    /// Runs `action` now, or asks first when there are unsaved changes.
+    fn request(&mut self, action: PendingAction) {
+        if self.is_dirty() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(action);
+        }
+    }
+
+    /// The answer to "save unsaved changes?".
+    fn answer(&mut self, answer: ConfirmAnswer) {
+        let Some(action) = self.confirm.take() else {
+            return;
+        };
+        match answer {
+            ConfirmAnswer::Cancel => {}
+            ConfirmAnswer::DontSave => self.perform(action),
+            ConfirmAnswer::Save => {
+                self.save();
+                // The save dialog was cancelled or the write failed: keep the work.
+                if !self.is_dirty() {
+                    self.perform(action);
+                }
+            }
+        }
+    }
+
+    fn perform(&mut self, action: PendingAction) {
+        match action {
+            PendingAction::New => self.new_pattern(),
+            PendingAction::Open(Some(path)) => self.open_path(path),
+            PendingAction::Open(None) => self.open(),
+            PendingAction::Import(Some(path)) => self.import_path(path),
+            PendingAction::Import(None) => self.import(),
+            PendingAction::Close => {
+                self.allow_close = true;
+                self.close_pending = true;
+            }
+        }
     }
 
     fn mark_saved(&mut self) {
@@ -446,13 +516,13 @@ impl PunchCardApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             if ui.button("New").clicked() {
-                self.new_pattern();
+                self.request(PendingAction::New);
             }
             if ui.button("Open…").clicked() {
-                self.open();
+                self.request(PendingAction::Open(None));
             }
             if ui.button("Import StichArt…").clicked() {
-                self.import();
+                self.request(PendingAction::Import(None));
             }
             if ui.button("Save").clicked() {
                 self.save();
@@ -945,6 +1015,69 @@ impl PunchCardApp {
     }
 
     /// The questions after a StichArt import.
+    /// "Save unsaved changes?" before an action that replaces the card or closes the app.
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(action) = &self.confirm else {
+            return;
+        };
+        let what = match self.file_path.as_ref().and_then(|p| p.file_name()) {
+            Some(name) => format!("\"{}\" has unsaved changes.", name.to_string_lossy()),
+            None => "The card has unsaved changes.".to_string(),
+        };
+        let before = match action {
+            PendingAction::New => "starting a new card".to_string(),
+            PendingAction::Open(Some(path)) => format!(
+                "opening \"{}\"",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ),
+            PendingAction::Open(None) => "opening another file".to_string(),
+            PendingAction::Import(_) => "importing".to_string(),
+            PendingAction::Close => "closing".to_string(),
+        };
+        let mut answer = None;
+        let response = egui::Modal::new(egui::Id::unique("unsaved_changes")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Unsaved changes");
+            ui.label(what);
+            ui.label(format!("Save them before {before}?"));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Save").clicked() {
+                    answer = Some(ConfirmAnswer::Save);
+                }
+                if ui.button("Don't save").clicked() {
+                    answer = Some(ConfirmAnswer::DontSave);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(ConfirmAnswer::Cancel);
+                }
+            });
+        });
+        if answer.is_none() && response.should_close() {
+            answer = Some(ConfirmAnswer::Cancel);
+        }
+        if let Some(answer) = answer {
+            self.answer(answer);
+        }
+    }
+
+    /// Closing the window with unsaved changes asks first.
+    fn handle_close(&mut self, ctx: &egui::Context) {
+        if self.close_pending {
+            self.close_pending = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            self.request(PendingAction::Close);
+            if self.allow_close {
+                // Nothing to lose: the window is already closing.
+                self.close_pending = false;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            }
+        }
+    }
+
     fn import_window(&mut self, ctx: &egui::Context) {
         let Some(dialog) = &self.import else {
             return;
@@ -1159,6 +1292,8 @@ impl eframe::App for PunchCardApp {
         self.settings_window(&ctx);
         self.pdf_window(&ctx);
         self.import_window(&ctx);
+        self.confirm_window(&ctx);
+        self.handle_close(&ctx);
         self.persist_settings(ui);
         self.update_title(ui);
     }
@@ -1483,5 +1618,72 @@ mod tests {
         let (_d, chart) = temp_file("example.chart", EXAMPLE);
         app.import_path(chart);
         assert!(app.is_dirty(), "an import is unsaved work");
+    }
+
+    #[test]
+    fn without_changes_a_file_opens_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = PunchCardApp::new(None);
+        app.request(PendingAction::Open(Some(pattern_file(
+            &dir, "b.punch", true,
+        ))));
+        assert_eq!(app.confirm, None);
+        assert!(app.pattern.get(0, 0));
+    }
+
+    #[test]
+    fn with_changes_the_app_asks_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = pattern_file(&dir, "b.punch", false);
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        app.request(PendingAction::Open(Some(other.clone())));
+        assert_eq!(app.confirm, Some(PendingAction::Open(Some(other))));
+        assert!(app.pattern.get(5, 5), "nothing replaced before the answer");
+    }
+
+    #[test]
+    fn dont_save_replaces_and_cancel_keeps() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = pattern_file(&dir, "b.punch", true);
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        app.request(PendingAction::Open(Some(other.clone())));
+        app.answer(ConfirmAnswer::Cancel);
+        assert_eq!(app.confirm, None);
+        assert!(app.pattern.get(5, 5) && !app.pattern.get(0, 0));
+        app.request(PendingAction::Open(Some(other)));
+        app.answer(ConfirmAnswer::DontSave);
+        assert_eq!(app.confirm, None);
+        assert!(!app.pattern.get(5, 5) && app.pattern.get(0, 0));
+    }
+
+    #[test]
+    fn save_writes_the_changes_then_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = pattern_file(&dir, "mine.punch", false);
+        let mut app = PunchCardApp::new(None);
+        app.open_path(mine.clone());
+        app.change(|p| p.set(5, 5, true));
+        app.request(PendingAction::New);
+        app.answer(ConfirmAnswer::Save);
+        let saved = parse_pattern(&std::fs::read_to_string(&mine).unwrap()).unwrap();
+        assert!(saved.pattern.get(5, 5), "changes saved to the open file");
+        assert!(!app.pattern.get(5, 5), "then New ran");
+        assert_eq!(app.file_path, None);
+    }
+
+    #[test]
+    fn closing_with_changes_asks_and_dont_save_allows_it() {
+        let mut app = PunchCardApp::new(None);
+        app.request(PendingAction::Close);
+        assert!(app.allow_close, "nothing to lose: close at once");
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(5, 5, true));
+        app.request(PendingAction::Close);
+        assert!(!app.allow_close);
+        assert_eq!(app.confirm, Some(PendingAction::Close));
+        app.answer(ConfirmAnswer::DontSave);
+        assert!(app.allow_close);
     }
 }
