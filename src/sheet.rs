@@ -1,5 +1,7 @@
 //! Plotter sheet formats and how many card rows fit on them.
 
+use std::ops::Range;
+
 use crate::geometry::{CardDimensions, LOOP_ROWS, MIN_PATTERN_ROWS};
 
 /// A sheet in portrait orientation, size in mm.
@@ -94,6 +96,54 @@ pub fn sheets_that_fit(
         .collect()
 }
 
+/// Splits a pattern into cards for a sheet that takes `max_total` card rows. Returns the
+/// pattern rows (0-based ranges) of each card, in order.
+///
+/// Each card except the last ends with `LOOP_ROWS` joining rows (copies of the next card's
+/// first rows), so it takes at most `max_total - LOOP_ROWS` pattern rows. The last card
+/// keeps room for the loop rows only with `with_loop`. Every card gets at least
+/// `MIN_PATTERN_ROWS` pattern rows. `Err` if that is not possible.
+pub fn split_cards(
+    pattern_rows: usize,
+    max_total: usize,
+    with_loop: bool,
+) -> Result<Vec<Range<usize>>, String> {
+    let last_cap = max_pattern_rows(max_total, with_loop);
+    if pattern_rows <= last_cap {
+        return Ok(vec![0..pattern_rows]);
+    }
+    let too_short = || {
+        "The cards are too short to split this pattern. Pick a larger sheet or change the \
+         card settings."
+            .to_string()
+    };
+    let cap = max_total.saturating_sub(LOOP_ROWS);
+    if cap < MIN_PATTERN_ROWS {
+        return Err(too_short());
+    }
+    let cards = 1 + (pattern_rows - last_cap).div_ceil(cap);
+    let mut sizes = vec![cap; cards - 1];
+    let mut rest = pattern_rows - cap * (cards - 1);
+    if rest < MIN_PATTERN_ROWS {
+        let moved = MIN_PATTERN_ROWS - rest;
+        let before = sizes.last_mut().expect("at least two cards");
+        if *before < MIN_PATTERN_ROWS + moved {
+            return Err(too_short());
+        }
+        *before -= moved;
+        rest += moved;
+    }
+    sizes.push(rest);
+    let mut start = 0;
+    Ok(sizes
+        .into_iter()
+        .map(|size| {
+            start += size;
+            start - size..start
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +234,56 @@ mod tests {
                 .any(|s| s.name == "A4")
         );
         assert!(sheets_that_fit(500, true, 5.0, &d).is_empty());
+    }
+
+    #[test]
+    fn a_pattern_that_fits_is_one_card() {
+        assert_eq!(split_cards(53, 57, true), Ok(vec![0..53]));
+        assert_eq!(split_cards(57, 57, false), Ok(vec![0..57]));
+    }
+
+    #[test]
+    fn long_pattern_fills_cards_to_the_sheet_limit() {
+        // A4, loop on, 120 rows: 53 + 53 + 14.
+        assert_eq!(
+            split_cards(120, 57, true),
+            Ok(vec![0..53, 53..106, 106..120])
+        );
+        // Loop off: the last card may use all 57 rows; the other cards keep room for
+        // 4 joining rows.
+        assert_eq!(split_cards(110, 57, false), Ok(vec![0..53, 53..110]));
+        assert_eq!(split_cards(58, 57, false), Ok(vec![0..46, 46..58]));
+    }
+
+    #[test]
+    fn short_rest_borrows_from_the_card_before() {
+        // 55 rows, loop on: 53 + 2 gives 43 + 12.
+        assert_eq!(split_cards(55, 57, true), Ok(vec![0..43, 43..55]));
+    }
+
+    #[test]
+    fn cards_too_short_to_split_give_an_error() {
+        // 16 pattern rows per card: 17 rows need 2 cards, and the first would get only 5.
+        assert!(split_cards(17, 20, true).is_err());
+        // 11 pattern rows per card: less than 12.
+        assert!(split_cards(30, 15, true).is_err());
+    }
+
+    #[test]
+    fn split_covers_every_row_once_and_respects_limits() {
+        for rows in MIN_PATTERN_ROWS..400 {
+            for with_loop in [true, false] {
+                let cards = split_cards(rows, 57, with_loop).unwrap();
+                assert_eq!(cards.first().unwrap().start, 0);
+                assert_eq!(cards.last().unwrap().end, rows);
+                for pair in cards.windows(2) {
+                    assert_eq!(pair[0].end, pair[1].start);
+                    assert!(pair[0].len() <= 53);
+                }
+                let last = cards.last().unwrap().len();
+                assert!(last <= if with_loop { 53 } else { 57 });
+                assert!(cards.iter().all(|c| c.len() >= MIN_PATTERN_ROWS));
+            }
+        }
     }
 }
