@@ -96,6 +96,38 @@ impl CardDimensions {
         if self.first_column_x - r <= 0.0 || column_x(self, COLUMNS - 1) + r >= self.width {
             return Err("pattern columns do not fit on the card".into());
         }
+        if self.column_pitch <= self.pattern_hole_diameter {
+            return Err("column pitch must be larger than the pattern hole diameter".into());
+        }
+        if self.row_pitch <= self.pattern_hole_diameter.max(self.feed_hole_diameter) {
+            return Err("row pitch must be larger than the hole diameters".into());
+        }
+        if 2.0 * self.narrow_length >= card_length(self, MIN_PATTERN_ROWS) {
+            return Err("narrow ends are too long for a 12-row card".into());
+        }
+        let feed_r = self.feed_hole_diameter / 2.0;
+        if self.feed_hole_x - feed_r <= self.step() {
+            return Err("feed holes are outside the card".into());
+        }
+        if self.feed_hole_x + feed_r >= self.first_column_x - r {
+            return Err("feed holes overlap the pattern columns".into());
+        }
+        // Corner holes, measured from the narrow edge and the end edge.
+        let corner_r = self.corner_hole_diameter / 2.0;
+        let (cx, cy) = (self.corner_hole_x, self.corner_hole_y1);
+        if cx - corner_r <= 0.0 || cy - corner_r <= 0.0 {
+            return Err("corner holes are outside the card".into());
+        }
+        if (cx + cy - self.corner_cut) / std::f64::consts::SQRT_2 <= corner_r {
+            return Err("corner holes are cut by the 45° corner".into());
+        }
+        if self.step() + cx + corner_r >= self.feed_hole_x - feed_r {
+            return Err("corner holes overlap the feed holes".into());
+        }
+        let min_length = card_length(self, MIN_PATTERN_ROWS);
+        if min_length - self.corner_hole_y2 - corner_r <= self.corner_hole_y2 + corner_r {
+            return Err("corner holes at both ends overlap on a 12-row card".into());
+        }
         Ok(())
     }
 
@@ -291,6 +323,83 @@ mod tests {
         let shift = row_y(&d, 24) - row_y(&d, 0);
         assert_eq!(l - d.corner_hole_y2 - shift, d.corner_hole_y1);
         assert_eq!(l - d.corner_hole_y1 - shift, d.corner_hole_y2);
+    }
+
+    #[test]
+    fn validate_rejects_holes_off_card_or_merged() {
+        let ok = CardDimensions::default();
+        let bad = |d: CardDimensions| d.validate().is_err();
+        assert!(
+            bad(CardDimensions {
+                feed_hole_x: 200.0,
+                ..ok.clone()
+            }),
+            "feed hole off card"
+        );
+        assert!(
+            bad(CardDimensions {
+                feed_hole_x: 2.0,
+                ..ok.clone()
+            }),
+            "feed hole over narrow edge"
+        );
+        assert!(
+            bad(CardDimensions {
+                feed_hole_x: 20.0,
+                ..ok.clone()
+            }),
+            "feed hole on column 1"
+        );
+        assert!(
+            bad(CardDimensions {
+                corner_hole_x: 1.0,
+                ..ok.clone()
+            }),
+            "corner hole over edge"
+        );
+        assert!(
+            bad(CardDimensions {
+                corner_hole_x: 10.0,
+                ..ok.clone()
+            }),
+            "corner hole on feed hole"
+        );
+        assert!(
+            bad(CardDimensions {
+                corner_cut: 9.0,
+                ..ok.clone()
+            }),
+            "corner hole in the cut"
+        );
+        assert!(
+            bad(CardDimensions {
+                corner_cut: 75.0,
+                narrow_length: 80.0,
+                ..ok.clone()
+            }),
+            "cut too wide"
+        );
+        assert!(
+            bad(CardDimensions {
+                narrow_length: 35.0,
+                ..ok.clone()
+            }),
+            "ends overlap on a 12-row card"
+        );
+        assert!(
+            bad(CardDimensions {
+                row_pitch: 3.9,
+                ..ok.clone()
+            }),
+            "holes merge along the card"
+        );
+        assert!(
+            bad(CardDimensions {
+                column_pitch: 3.9,
+                ..ok.clone()
+            }),
+            "holes merge across the card"
+        );
     }
 
     #[test]
