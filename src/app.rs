@@ -715,15 +715,19 @@ impl PunchCardApp {
                 });
                 ui.end_row();
             });
-        ui.label(
-            RichText::new(format!(
-                "{MIN_PATTERN_ROWS} … {} on this sheet",
-                self.row_limit()
-            ))
-            .small()
-            .weak(),
-        );
+        let hint = if self.settings.split_cards {
+            format!("{MIN_PATTERN_ROWS} or more, split into cards")
+        } else {
+            format!("{MIN_PATTERN_ROWS} … {} on this sheet", self.row_limit())
+        };
+        ui.label(RichText::new(hint).small().weak());
         ui.add_space(4.0);
+        ui.checkbox(&mut self.settings.split_cards, "Split into several cards");
+        ui.label(
+            RichText::new("Long patterns: one card per sheet, joined with 4 rows overlap.")
+                .small()
+                .weak(),
+        );
         ui.checkbox(
             &mut self.settings.loop_rows,
             "Loop: add rows 1–4 again at the bottom",
@@ -735,30 +739,51 @@ impl PunchCardApp {
             self.settings.loop_rows,
             self.max_total(),
         );
-        let max_text = status.max_total.map_or("–".to_string(), |m| m.to_string());
-        ui.horizontal(|ui| {
-            ui.label("Rows on card");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let text = RichText::new(format!("{} / {max_text} max", status.total)).strong();
-                ui.label(if status.fits {
-                    text
-                } else {
-                    text.color(ERROR_COLOR)
+        let ranges = self.card_ranges();
+        // Card rows (own rows + copies) of each card.
+        let card_totals: Vec<usize> = ranges
+            .as_deref()
+            .map(|r| self.pattern.cards(r, self.settings.loop_rows))
+            .unwrap_or_default()
+            .iter()
+            .map(|c| c.rows.len())
+            .collect();
+        let longest = if card_totals.len() > 1 {
+            let parts: Vec<String> = card_totals.iter().map(usize::to_string).collect();
+            ui.horizontal(|ui| {
+                ui.label("Cards");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = format!("{}: {} rows", card_totals.len(), parts.join(" + "));
+                    ui.label(RichText::new(text).strong());
                 });
             });
-        });
-        if !status.fits {
-            ui.label(
-                RichText::new(
-                    "Does not fit on the sheet. Remove rows or pick a larger sheet. Export is disabled.",
-                )
-                .color(ERROR_COLOR),
-            );
+            card_totals.iter().copied().max().unwrap_or(0)
+        } else {
+            let max_text = status.max_total.map_or("–".to_string(), |m| m.to_string());
+            ui.horizontal(|ui| {
+                ui.label("Rows on card");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let text = RichText::new(format!("{} / {max_text} max", status.total)).strong();
+                    ui.label(if ranges.is_ok() {
+                        text
+                    } else {
+                        text.color(ERROR_COLOR)
+                    });
+                });
+            });
+            status.total
+        };
+        if let Err(e) = &ranges {
+            ui.label(RichText::new(e).color(ERROR_COLOR));
         }
         ui.horizontal(|ui| {
-            ui.label("Card length");
+            ui.label(if card_totals.len() > 1 {
+                "Longest card"
+            } else {
+                "Card length"
+            });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let length = card_length(&self.settings.dimensions, status.total);
+                let length = card_length(&self.settings.dimensions, longest);
                 ui.label(RichText::new(format!("{length:.1} mm")).strong());
             });
         });
@@ -791,11 +816,20 @@ impl PunchCardApp {
             return;
         }
         let card_rows = self.pattern.card_rows(self.settings.loop_rows);
+        // Pattern row where card 2, 3, … starts.
+        let splits: Vec<usize> = self
+            .card_ranges()
+            .unwrap_or_default()
+            .iter()
+            .skip(1)
+            .map(|r| r.start)
+            .collect();
         let (out, view) = draw_card(
             ui,
             &dims,
             self.pattern.rows(),
             &card_rows,
+            &splits,
             self.zoom,
             self.pan,
         );

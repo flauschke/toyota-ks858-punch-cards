@@ -19,6 +19,7 @@ const EMPTY_RING: Color32 = Color32::from_rgb(0x8f, 0x8b, 0x80);
 const LOOP_PUNCHED: Color32 = Color32::from_rgb(0x5d, 0x5b, 0x55);
 const LOOP_EMPTY_RING: Color32 = Color32::from_rgb(0xbd, 0xb9, 0xae);
 const HOVER: Color32 = Color32::from_rgb(0x5a, 0x9a, 0xd5);
+const SPLIT: Color32 = Color32::from_rgb(0x2f, 0x6f, 0xb0);
 
 /// Maps card mm to screen points.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -103,6 +104,7 @@ pub fn draw_card(
     d: &CardDimensions,
     pattern: &[Row],
     card_rows: &[Row],
+    splits: &[usize],
     zoom: f32,
     pan: Vec2,
 ) -> (CanvasOutput, View) {
@@ -189,6 +191,21 @@ pub fn draw_card(
                 painter.circle_stroke(centre, radius + 2.0, Stroke::new(2.0, HOVER));
             }
         }
+    }
+
+    // Where the pattern goes onto the next card: a dashed line between the rows and the
+    // card number at the right of the card.
+    for (i, &start) in splits.iter().enumerate() {
+        let y = row_y(d, start) - d.row_pitch / 2.0;
+        let line = [view.to_screen((0.0, y)), view.to_screen((d.width, y))];
+        painter.extend(Shape::dashed_line(&line, Stroke::new(1.5, SPLIT), 6.0, 4.0));
+        painter.text(
+            view.to_screen((d.width, y)) + Vec2::new(6.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            format!("Card {}", i + 2),
+            FontId::proportional(12.0),
+            SPLIT,
+        );
     }
 
     let hovered_row = hover_mm.and_then(|(x, y)| {
