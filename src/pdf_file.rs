@@ -105,61 +105,80 @@ impl Page {
         self.content.extend_from_slice(b" Tj ET\n");
     }
 
-    /// The complete PDF file.
-    pub fn finish(mut self, title: &str) -> Vec<u8> {
-        self.op("Q");
-        let (w, h) = (num(self.width * PT_PER_MM), num(self.height * PT_PER_MM));
-        let font = |name: &str| {
-            format!(
-                "<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>"
-            )
-            .into_bytes()
-        };
-        let mut stream = format!("<< /Length {} >>\nstream\n", self.content.len()).into_bytes();
-        stream.extend_from_slice(&self.content);
-        stream.extend_from_slice(b"endstream");
-        let mut info = b"<< /Title ".to_vec();
-        info.extend(pdf_string(title));
-        info.extend_from_slice(b" /Producer (knitting-punch-cards) >>");
-        let objects: [Vec<u8>; 7] = [
-            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-            format!(
-                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
-                 /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"
-            )
-            .into_bytes(),
-            stream,
-            font("Helvetica"),
-            font("Helvetica-Bold"),
-            info,
-        ];
-
-        let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
-        let mut offsets = Vec::with_capacity(objects.len());
-        for (i, body) in objects.iter().enumerate() {
-            offsets.push(out.len());
-            out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
-            out.extend_from_slice(body);
-            out.extend_from_slice(b"\nendobj\n");
-        }
-        let xref = out.len();
-        let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
-        for offset in offsets {
-            tail.push_str(&format!("{offset:010} 00000 n \n"));
-        }
-        tail.push_str(&format!(
-            "trailer\n<< /Size {} /Root 1 0 R /Info 7 0 R >>\nstartxref\n{xref}\n%%EOF\n",
-            objects.len() + 1
-        ));
-        out.extend_from_slice(tail.as_bytes());
-        out
+    /// The complete PDF file with this page only.
+    pub fn finish(self, title: &str) -> Vec<u8> {
+        finish_pages(vec![self], title)
     }
 
     fn op(&mut self, op: &str) {
         self.content.extend_from_slice(op.as_bytes());
         self.content.push(b'\n');
     }
+}
+
+/// The complete PDF file with these pages, in order.
+///
+/// Objects: 1 catalog, 2 page tree, 3 and 4 fonts, 5 info, then per page the page and its
+/// content stream.
+pub fn finish_pages(pages: Vec<Page>, title: &str) -> Vec<u8> {
+    let font = |name: &str| {
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{name} /Encoding /WinAnsiEncoding >>")
+            .into_bytes()
+    };
+    let mut info = b"<< /Title ".to_vec();
+    info.extend(pdf_string(title));
+    info.extend_from_slice(b" /Producer (knitting-punch-cards) >>");
+    let kids: Vec<String> = (0..pages.len())
+        .map(|i| format!("{} 0 R", 6 + 2 * i))
+        .collect();
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            pages.len()
+        )
+        .into_bytes(),
+        font("Helvetica"),
+        font("Helvetica-Bold"),
+        info,
+    ];
+    for (i, mut page) in pages.into_iter().enumerate() {
+        page.op("Q");
+        let (w, h) = (num(page.width * PT_PER_MM), num(page.height * PT_PER_MM));
+        let contents = 7 + 2 * i;
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] \
+                 /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {contents} 0 R >>"
+            )
+            .into_bytes(),
+        );
+        let mut stream = format!("<< /Length {} >>\nstream\n", page.content.len()).into_bytes();
+        stream.extend_from_slice(&page.content);
+        stream.extend_from_slice(b"endstream");
+        objects.push(stream);
+    }
+
+    let mut out = b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::with_capacity(objects.len());
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    let mut tail = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for offset in offsets {
+        tail.push_str(&format!("{offset:010} 00000 n \n"));
+    }
+    tail.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R /Info 5 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+        objects.len() + 1
+    ));
+    out.extend_from_slice(tail.as_bytes());
+    out
 }
 
 /// A PDF literal string `( … )` in Windows-1252, with `\`, `(` and `)` escaped.
@@ -240,6 +259,32 @@ mod tests {
             .operations;
         assert_eq!(ops.iter().filter(|o| o.operator == "f").count(), 1);
         assert_eq!(ops.iter().filter(|o| o.operator == "Tj").count(), 1);
+    }
+
+    #[test]
+    fn two_pages_in_one_file() {
+        let mut first = Page::new(210.0, 297.0);
+        first.text(20.0, 20.0, 3.0, false, "page one");
+        let mut second = Page::new(210.0, 297.0);
+        second.text(20.0, 20.0, 3.0, true, "page two");
+        let bytes = finish_pages(vec![first, second], "two.punch");
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), 2);
+        for (number, text) in [(1, "page one"), (2, "page two")] {
+            let page = doc.get_dictionary(pages[&number]).unwrap();
+            let mb = page.get(b"MediaBox").unwrap().as_array().unwrap();
+            assert!((mb[3].as_float_f64().unwrap() - 841.8898).abs() < 0.01);
+            let ops = lopdf::content::Content::decode(&doc.get_page_content(pages[&number]))
+                .unwrap()
+                .operations;
+            let texts: Vec<_> = ops
+                .iter()
+                .filter(|o| o.operator == "Tj")
+                .map(|o| o.operands[0].as_str().unwrap().to_vec())
+                .collect();
+            assert_eq!(texts, vec![text.as_bytes().to_vec()]);
+        }
     }
 
     #[test]

@@ -477,10 +477,15 @@ impl PunchCardApp {
             date: utc_date_today(),
             notes: self.notes.clone(),
         };
+        let card = crate::pattern::Card {
+            rows: self.export_rows(),
+            first_row: 0,
+            own_rows: self.pattern.len(),
+            copies_from: 0,
+        };
         let result = write_pdf(
             &self.settings.dimensions,
-            &self.export_rows(),
-            self.pattern.len(),
+            &[card],
             &sheet_by_name(&self.settings.sheet),
             self.settings.margin,
             &info,

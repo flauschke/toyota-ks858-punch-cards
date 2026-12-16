@@ -5,8 +5,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::geometry::{
     COLUMNS, CardDimensions, card_length, column_x, fixed_holes, outline, pattern_holes, row_y,
 };
-use crate::pattern::Row;
-use crate::pdf_file::Page;
+use crate::pattern::Card;
+use crate::pdf_file::{Page, finish_pages};
 use crate::pdf_text::{text_width, wrap};
 use crate::sheet::SheetFormat;
 
@@ -81,16 +81,43 @@ fn ruler_bottom(sheet: &SheetFormat, margin: f64) -> f64 {
     sheet.height - margin.max(RULER_MIN_EDGE)
 }
 
-/// The PDF page for a card with these `rows` (all card rows: pattern + loop, or the test
-/// rows). `rows[pattern_rows..]` are loop rows.
+/// The PDF file: one page per card. With more than one card, each page says "Card n of m".
 pub fn write_pdf(
     d: &CardDimensions,
-    rows: &[Row],
-    pattern_rows: usize,
+    cards: &[Card],
     sheet: &SheetFormat,
     margin: f64,
     info: &PdfInfo,
 ) -> Result<PdfOutput, String> {
+    if cards.is_empty() {
+        return Err("No card to export.".into());
+    }
+    let count = cards.len();
+    let mut pages = Vec::with_capacity(count);
+    let mut notes_cut = false;
+    for (i, card) in cards.iter().enumerate() {
+        let number = (count > 1).then_some((i + 1, count));
+        let (page, cut) = card_page(d, card, number, sheet, margin, info)?;
+        pages.push(page);
+        notes_cut |= cut;
+    }
+    Ok(PdfOutput {
+        bytes: finish_pages(pages, &info.file_name),
+        notes_cut,
+    })
+}
+
+/// The page for one card. `number`: (this card, all cards), only when there are several.
+/// Returns the page and `true` if the notes were cut.
+fn card_page(
+    d: &CardDimensions,
+    card: &Card,
+    number: Option<(usize, usize)>,
+    sheet: &SheetFormat,
+    margin: f64,
+    info: &PdfInfo,
+) -> Result<(Page, bool), String> {
+    let rows = &card.rows;
     let total = rows.len();
     let (ox, oy) = card_origin(d, total, sheet, margin);
     let at = |(x, y): (f64, f64)| (ox + x, oy + y);
@@ -124,14 +151,12 @@ pub fn write_pdf(
         page.circle(at((hole.x, hole.y)), hole.diameter, true);
     }
 
-    // Row numbers, right-aligned left of the card. Loop rows: 1' … 4' in grey.
+    // Row numbers, right-aligned left of the card. Copied rows (joining or loop rows): the
+    // number of the row they copy with a prime, in grey.
     for r in 0..total {
-        let label = if r < pattern_rows {
-            (r + 1).to_string()
-        } else {
-            format!("{}'", r - pattern_rows + 1)
-        };
-        page.fill_gray(if r < pattern_rows { 0.0 } else { LOOP_GRAY });
+        let (n, copy) = card.label(r);
+        let label = if copy { format!("{n}'") } else { n.to_string() };
+        page.fill_gray(if copy { LOOP_GRAY } else { 0.0 });
         let x = ox - 2.0 - text_width(&label, SMALL, false);
         page.text(x, oy + row_y(d, r) + 1.0, SMALL, false, &label);
     }
@@ -142,6 +167,10 @@ pub fn write_pdf(
     for line in wrap(&info.file_name, col_w, TITLE, true) {
         y += LINE_HEIGHT * TITLE;
         page.text(col_x, y, TITLE, true, &line);
+    }
+    if let Some((n, count)) = number {
+        y += LINE_HEIGHT * SMALL;
+        page.text(col_x, y, SMALL, true, &format!("Card {n} of {count}"));
     }
     y += LINE_HEIGHT * SMALL;
     let summary = format!("{} · {total} rows", info.date);
@@ -196,10 +225,7 @@ pub fn write_pdf(
         ty += LINE_HEIGHT * SMALL;
     }
 
-    Ok(PdfOutput {
-        bytes: page.finish(&info.file_name),
-        notes_cut,
-    })
+    Ok((page, notes_cut))
 }
 
 /// Today's date (UTC) as `YYYY-MM-DD`.
@@ -229,6 +255,7 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 mod tests {
     use super::*;
     use crate::geometry::COLUMNS;
+    use crate::pattern::{Pattern, Row};
     use crate::sheet::sheet_by_name;
 
     fn info(notes: &str) -> PdfInfo {
@@ -239,10 +266,10 @@ mod tests {
         }
     }
 
-    /// (operators, Tj strings) of the page.
-    fn page_ops(bytes: &[u8]) -> (Vec<String>, Vec<Vec<u8>>) {
+    /// (operators, Tj strings) of page `page` (1-based).
+    fn page_ops(bytes: &[u8], page: u32) -> (Vec<String>, Vec<Vec<u8>>) {
         let doc = lopdf::Document::load_mem(bytes).unwrap();
-        let content = doc.get_page_content(doc.get_pages()[&1]);
+        let content = doc.get_page_content(doc.get_pages()[&page]);
         let ops = lopdf::content::Content::decode(&content)
             .unwrap()
             .operations;
@@ -252,6 +279,16 @@ mod tests {
             .map(|o| o.operands[0].as_str().unwrap().to_vec())
             .collect();
         (ops.into_iter().map(|o| o.operator).collect(), texts)
+    }
+
+    /// One card with these rows; `rows[own_rows..]` are copies of rows 1, 2, …
+    fn one_card(rows: Vec<Row>, own_rows: usize) -> Card {
+        Card {
+            rows,
+            first_row: 0,
+            own_rows,
+            copies_from: 0,
+        }
     }
 
     fn rows_with(punched: &[(usize, usize)], n: usize) -> Vec<Row> {
@@ -266,8 +303,15 @@ mod tests {
     fn draws_punched_holes_filled_and_row_numbers() {
         let d = CardDimensions::default();
         let rows = rows_with(&[(0, 0), (1, 5), (13, 11)], 16); // 12 pattern + 4 loop
-        let out = write_pdf(&d, &rows, 12, &sheet_by_name("A4"), 5.0, &info("")).unwrap();
-        let (ops, texts) = page_ops(&out.bytes);
+        let out = write_pdf(
+            &d,
+            &[one_card(rows, 12)],
+            &sheet_by_name("A4"),
+            5.0,
+            &info(""),
+        )
+        .unwrap();
+        let (ops, texts) = page_ops(&out.bytes, 1);
         assert_eq!(ops.iter().filter(|o| *o == "f").count(), 3);
         for t in ["1", "12", "1'", "4'", "16 rows"] {
             assert!(
@@ -278,6 +322,52 @@ mod tests {
         assert!(texts.iter().any(|s| s == b"M\xFCtze.txt"));
         assert!(!texts.iter().any(|s| s == b"Notes"));
         assert!(!out.notes_cut);
+    }
+
+    fn texts_on(bytes: &[u8], page: u32) -> Vec<String> {
+        page_ops(bytes, page)
+            .1
+            .into_iter()
+            .map(|t| String::from_utf8_lossy(&t).into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn split_pattern_gives_one_page_per_card_with_global_numbers() {
+        let d = CardDimensions::default();
+        let p = Pattern::new(120);
+        let cards = p.cards(&[0..53, 53..106, 106..120], true);
+        let out = write_pdf(&d, &cards, &sheet_by_name("A4"), 5.0, &info("Tension 6")).unwrap();
+        let doc = lopdf::Document::load_mem(&out.bytes).unwrap();
+        assert_eq!(doc.get_pages().len(), 3);
+        let second = texts_on(&out.bytes, 2);
+        for t in ["Card 2 of 3", "54", "106", "107'", "110'", "Tension 6"] {
+            assert!(second.iter().any(|s| s == t), "page 2 misses {t}");
+        }
+        assert!(!second.iter().any(|s| s == "1" || s == "53"));
+        let third = texts_on(&out.bytes, 3);
+        for t in ["Card 3 of 3", "107", "120", "1'", "4'"] {
+            assert!(third.iter().any(|s| s == t), "page 3 misses {t}");
+        }
+        assert!(third.iter().any(|s| s.ends_with(" 18 rows")));
+    }
+
+    #[test]
+    fn one_card_has_no_card_line() {
+        let d = CardDimensions::default();
+        let card = Pattern::new(24).cards(&[0..24], true);
+        let out = write_pdf(&d, &card, &sheet_by_name("A4"), 5.0, &info("")).unwrap();
+        assert!(
+            !texts_on(&out.bytes, 1)
+                .iter()
+                .any(|s| s.starts_with("Card "))
+        );
+    }
+
+    #[test]
+    fn no_cards_is_an_error() {
+        let d = CardDimensions::default();
+        assert!(write_pdf(&d, &[], &sheet_by_name("A4"), 5.0, &info("")).is_err());
     }
 
     #[test]
@@ -294,14 +384,13 @@ mod tests {
         let d = CardDimensions::default();
         let out = write_pdf(
             &d,
-            &rows_with(&[], 16),
-            12,
+            &[one_card(rows_with(&[], 16), 12)],
             &sheet_by_name("A4"),
             5.0,
             &info("Main yarn grey\nTension 6"),
         )
         .unwrap();
-        let (_, texts) = page_ops(&out.bytes);
+        let (_, texts) = page_ops(&out.bytes, 1);
         for t in [
             "Notes",
             "Main yarn grey",
@@ -318,15 +407,14 @@ mod tests {
         let notes = "line\n".repeat(200);
         let out = write_pdf(
             &d,
-            &rows_with(&[], 16),
-            12,
+            &[one_card(rows_with(&[], 16), 12)],
             &sheet_by_name("A4"),
             5.0,
             &info(&notes),
         )
         .unwrap();
         assert!(out.notes_cut);
-        let (_, texts) = page_ops(&out.bytes);
+        let (_, texts) = page_ops(&out.bytes, 1);
         assert!(texts.iter().any(|s| s.ends_with(b"\x85"))); // "…" in Windows-1252
     }
 
@@ -340,8 +428,7 @@ mod tests {
         assert!(d.validate().is_ok());
         let r = write_pdf(
             &d,
-            &rows_with(&[], 16),
-            12,
+            &[one_card(rows_with(&[], 16), 12)],
             &sheet_by_name("A4"),
             5.0,
             &info(""),
