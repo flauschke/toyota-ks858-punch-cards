@@ -88,7 +88,7 @@ const FILE_HEADER: &str = "# KS858 punch card pattern, X = hole";
 const NOTE_PREFIX: &str = "# Note:";
 
 /// A pattern file as read from disk.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ParsedPattern {
     pub pattern: Pattern,
     /// Free text, lines joined with `\n`. Empty if the file has no notes.

@@ -32,9 +32,9 @@ warnings and `cargo test` passes.
 | File | Contents |
 |---|---|
 | `src/geometry.rs` | Card dimensions, hole positions, outline. Single source of truth for all geometry. |
-| `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status. |
+| `src/sheet.rs` | Sheet formats, maximum rows per sheet, row status, sheets on which a pattern fits. |
 | `src/pattern.rs` | Pattern model and the plain-text pattern file format (notes as `# Note:` lines). |
-| `src/chart_file.rs` | Import of `.chart` files (Protocol Buffers, hand-written reader) from a knitting chart app. |
+| `src/chart_file.rs` | Import of StichArt `.chart` files (Protocol Buffers, hand-written reader). |
 | `src/history.rs` | Undo/redo. |
 | `src/dxf_writer.rs` | ASCII DXF R12 export (hand-written, no DXF crate at runtime). |
 | `src/pdf_writer.rs` | PDF card page layout: card at 1:1, row numbers, notes column, test ruler. |

@@ -8,7 +8,7 @@ use eframe::egui::{
 };
 
 use crate::canvas::{cell_at, cells_on_segment, draw_card};
-use crate::chart_file::parse_chart;
+use crate::chart_file::{Chart, parse_chart};
 use crate::dxf_writer::{DxfOptions, write_dxf};
 use crate::geometry::{
     COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
@@ -17,7 +17,10 @@ use crate::history::History;
 use crate::pattern::{Pattern, Row, format_pattern, parse_pattern};
 use crate::pdf_writer::{PdfInfo, check_pdf_layout, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
-use crate::sheet::{SHEET_FORMATS, max_pattern_rows, max_total_rows, row_status, sheet_by_name};
+use crate::sheet::{
+    SHEET_FORMATS, SheetFormat, max_pattern_rows, max_total_rows, row_status, sheet_by_name,
+    sheets_that_fit,
+};
 use crate::updater::{self, Update};
 
 const APP_NAME: &str = "KS858 Punch Card Designer";
@@ -39,6 +42,22 @@ enum UpdateState {
     Hidden,
 }
 
+/// A question after a StichArt import.
+#[derive(Clone, Debug, PartialEq)]
+enum ImportDialog {
+    /// The chart is narrower than the card: ask before empty columns are added.
+    Narrow { path: PathBuf, chart: Chart },
+    /// The imported pattern does not fit on the sheet: offer the sheets on which it fits.
+    TooLong { sheets: Vec<SheetFormat> },
+}
+
+/// A button in the import dialog.
+enum ImportAction {
+    Fill,
+    Cancel,
+    Sheet(&'static str),
+}
+
 pub struct PunchCardApp {
     settings: AppSettings,
     saved_settings: AppSettings,
@@ -49,6 +68,7 @@ pub struct PunchCardApp {
     /// File name (without extension) of an imported `.chart` file. Used for the default
     /// file names while `file_path` is `None`.
     import_stem: Option<String>,
+    import: Option<ImportDialog>,
     zoom: f32,
     pan: Vec2,
     /// Active paint stroke: value to paint and the last pointer position in mm.
@@ -85,6 +105,7 @@ impl PunchCardApp {
             history: History::default(),
             file_path: None,
             import_stem: None,
+            import: None,
             zoom: 1.0,
             pan: Vec2::ZERO,
             drag: None,
@@ -157,53 +178,101 @@ impl PunchCardApp {
 
     fn open(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pattern or chart", &["txt", "chart"])
+            .add_filter("Pattern", &["txt"])
             .pick_file()
         {
             self.open_path(path);
         }
     }
 
-    /// Opens a pattern file. A `.chart` file is imported: it gets no `file_path`, so that
-    /// Save asks for a new file and does not write over the chart.
     fn open_path(&mut self, path: PathBuf) {
-        let is_chart = path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("chart"));
-        let result = if is_chart {
-            std::fs::read(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|bytes| parse_chart(&bytes))
-        } else {
-            std::fs::read_to_string(&path)
-                .map_err(|e| e.to_string())
-                .and_then(|text| parse_pattern(&text))
-        };
-        let parsed = match result {
-            Ok(parsed) => parsed,
-            Err(e) => {
-                self.status = Some(format!("Cannot open {}: {e}", path.display()));
-                return;
+        let result = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| parse_pattern(&text));
+        match result {
+            Ok(parsed) => {
+                self.change(|p| *p = parsed.pattern);
+                self.notes = parsed.notes;
+                self.status = parsed
+                    .padded
+                    .then(|| "Pattern had fewer than 12 rows: empty rows added.".to_string());
+                self.import_stem = None;
+                self.file_path = Some(path);
             }
-        };
+            Err(e) => self.status = Some(format!("Cannot open {}: {e}", path.display())),
+        }
+    }
+
+    fn import(&mut self) {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("StichArt chart", &["chart"])
+            .pick_file()
+        {
+            self.import_path(path);
+        }
+    }
+
+    /// Reads a StichArt chart. A narrow chart first asks to add empty columns.
+    fn import_path(&mut self, path: PathBuf) {
+        let result = std::fs::read(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| parse_chart(&bytes));
+        match result {
+            Ok(chart) if chart.width() < COLUMNS => {
+                self.import = Some(ImportDialog::Narrow { path, chart });
+            }
+            Ok(chart) => self.apply_import(path, chart),
+            Err(e) => self.status = Some(format!("Cannot import {}: {e}", path.display())),
+        }
+    }
+
+    /// "Add empty columns" in the narrow chart dialog.
+    fn fill_narrow_chart(&mut self) {
+        if let Some(ImportDialog::Narrow { path, chart }) = self.import.take() {
+            self.apply_import(path, chart);
+        }
+    }
+
+    fn cancel_import(&mut self) {
+        self.import = None;
+    }
+
+    /// A sheet button in the dialog for a pattern that is too long.
+    fn choose_sheet(&mut self, name: &str) {
+        self.settings.sheet = name.to_string();
+        self.import = None;
+        self.status = Some(format!("Sheet changed to {name}."));
+    }
+
+    /// Loads the chart. The import gets no `file_path`, so that Save asks for a new file
+    /// and does not write over the chart. A pattern that is too long for the sheet opens
+    /// the sheet dialog.
+    fn apply_import(&mut self, path: PathBuf, chart: Chart) {
+        let added = COLUMNS - chart.width();
+        let parsed = chart.into_pattern();
         self.change(|p| *p = parsed.pattern);
         self.notes = parsed.notes;
-        let mut status = Vec::new();
-        if is_chart {
-            status.push(format!(
-                "Imported {}. Save it as a pattern file (.txt).",
-                path.display()
-            ));
-            self.import_stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-            self.file_path = None;
-        } else {
-            self.import_stem = None;
-            self.file_path = Some(path);
+        self.import_stem = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+        self.file_path = None;
+        let mut status = vec![format!("Imported {}.", path.display())];
+        if added > 0 {
+            status.push(format!("{added} empty columns added at the left."));
         }
         if parsed.padded {
-            status.push("Pattern had fewer than 12 rows: empty rows added.".to_string());
+            status.push("Pattern had fewer than 12 rows: empty rows added.".into());
         }
-        self.status = (!status.is_empty()).then(|| status.join(" "));
+        status.push("Save it as a pattern file (.txt).".into());
+        self.status = Some(status.join(" "));
+        let (rows, with_loop) = (self.pattern.len(), self.settings.loop_rows);
+        if !row_status(rows, with_loop, self.max_total()).fits {
+            let sheets = sheets_that_fit(
+                rows,
+                with_loop,
+                self.settings.margin,
+                &self.settings.dimensions,
+            );
+            self.import = Some(ImportDialog::TooLong { sheets });
+        }
     }
 
     fn save(&mut self) {
@@ -358,6 +427,9 @@ impl PunchCardApp {
             }
             if ui.button("Open…").clicked() {
                 self.open();
+            }
+            if ui.button("Import StichArt…").clicked() {
+                self.import();
             }
             if ui.button("Save").clicked() {
                 self.save();
@@ -849,6 +921,92 @@ impl PunchCardApp {
         }
     }
 
+    /// The questions after a StichArt import.
+    fn import_window(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &self.import else {
+            return;
+        };
+        let mut action = None;
+        let response = egui::Modal::new(egui::Id::unique("import_dialog")).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            match dialog {
+                ImportDialog::Narrow { chart, .. } => {
+                    let width = chart.width();
+                    let added = COLUMNS - width;
+                    let stitches = if added == 1 {
+                        format!("stitch {COLUMNS}")
+                    } else {
+                        format!("stitches {}–{COLUMNS}", width + 1)
+                    };
+                    ui.heading("Chart is too narrow");
+                    ui.label(format!(
+                        "The chart is {width} stitches wide. The card has {COLUMNS} columns."
+                    ));
+                    ui.label(format!(
+                        "Add {added} empty columns at the left ({stitches})?"
+                    ));
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("Add empty columns").clicked() {
+                            action = Some(ImportAction::Fill);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            action = Some(ImportAction::Cancel);
+                        }
+                    });
+                }
+                ImportDialog::TooLong { sheets } => {
+                    let total = row_status(
+                        self.pattern.len(),
+                        self.settings.loop_rows,
+                        self.max_total(),
+                    )
+                    .total;
+                    ui.heading("Pattern is too long for the sheet");
+                    ui.label(format!(
+                        "The card has {total} rows. They do not fit on {}.",
+                        self.settings.sheet
+                    ));
+                    ui.add_space(6.0);
+                    if sheets.is_empty() {
+                        ui.label(
+                            "The card does not fit on any sheet format. Remove rows or \
+                             change the card settings. Export stays off until the card fits.",
+                        );
+                        ui.add_space(6.0);
+                        if ui.button("OK").clicked() {
+                            action = Some(ImportAction::Cancel);
+                        }
+                    } else {
+                        ui.label("Change the sheet format to:");
+                        for sheet in sheets {
+                            if ui.button(sheet.name).clicked() {
+                                action = Some(ImportAction::Sheet(sheet.name));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        if ui
+                            .button(format!("Keep {}", self.settings.sheet))
+                            .on_hover_text("Export stays off until the card fits.")
+                            .clicked()
+                        {
+                            action = Some(ImportAction::Cancel);
+                        }
+                    }
+                }
+            }
+        });
+        if action.is_none() && response.should_close() {
+            action = Some(ImportAction::Cancel);
+        }
+        match action {
+            Some(ImportAction::Fill) => self.fill_narrow_chart(),
+            Some(ImportAction::Cancel) => self.cancel_import(),
+            Some(ImportAction::Sheet(name)) => self.choose_sheet(name),
+            None => {}
+        }
+    }
+
     fn persist_settings(&mut self, ui: &egui::Ui) {
         if self.settings == self.saved_settings || ui.input(|i| i.pointer.any_down()) {
             return;
@@ -976,6 +1134,7 @@ impl eframe::App for PunchCardApp {
         let ctx = ui.ctx().clone();
         self.settings_window(&ctx);
         self.pdf_window(&ctx);
+        self.import_window(&ctx);
         self.persist_settings(ui);
         self.update_title(ui);
     }
@@ -984,6 +1143,7 @@ impl eframe::App for PunchCardApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chart_file::tests::chart;
     use eframe::egui::{Event, Pos2, RawInput, Rect};
 
     /// Runs one headless frame with the rows field and returns its rect.
@@ -1156,51 +1316,111 @@ mod tests {
         );
     }
 
-    #[test]
-    fn opening_a_chart_imports_it_without_a_file_to_save_to() {
+    const EXAMPLE: &[u8] = include_bytes!("../testdata/example.chart");
+
+    /// Writes `bytes` as `name` in a new temp folder.
+    fn temp_file(name: &str, bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("example.chart");
-        std::fs::write(&path, include_bytes!("../testdata/example.chart")).unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn importing_a_chart_gives_no_file_to_save_to() {
+        let (_dir, path) = temp_file("example.chart", EXAMPLE);
         let mut app = PunchCardApp::new(None);
-        app.open_path(path.clone());
+        app.import_path(path.clone());
+        assert_eq!(app.import, None);
         assert_eq!(app.pattern.len(), 14);
         assert!(app.pattern.get(0, 0) && !app.pattern.get(0, 2));
         // Save must not write the text format into the binary .chart file.
         assert_eq!(app.file_path, None);
         assert_eq!(app.file_stem().as_deref(), Some("example"));
         assert!(app.status.as_deref().unwrap().contains("Imported"));
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            include_bytes!("../testdata/example.chart")
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), EXAMPLE);
     }
 
     #[test]
-    fn opening_a_text_pattern_after_a_chart_uses_the_text_file_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let chart = dir.path().join("example.chart");
-        std::fs::write(&chart, include_bytes!("../testdata/example.chart")).unwrap();
-        let text = dir.path().join("other.txt");
-        std::fs::write(&text, format_pattern(&Pattern::new(12), "")).unwrap();
+    fn opening_a_text_pattern_after_an_import_uses_the_text_file_name() {
+        let (_dir, chart) = temp_file("example.chart", EXAMPLE);
+        let (_dir2, text) = temp_file(
+            "other.txt",
+            format_pattern(&Pattern::new(12), "").as_bytes(),
+        );
         let mut app = PunchCardApp::new(None);
-        app.open_path(chart);
+        app.import_path(chart.clone());
         app.open_path(text.clone());
         assert_eq!(app.file_path, Some(text));
         assert_eq!(app.file_stem().as_deref(), Some("other"));
-        app.open_path(dir.path().join("example.chart"));
+        app.import_path(chart);
         app.new_pattern();
         assert_eq!(app.file_stem(), None);
     }
 
     #[test]
     fn a_bad_chart_gives_a_message_and_keeps_the_pattern() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("bad.chart");
-        std::fs::write(&path, b"no chart").unwrap();
+        for bytes in [&b"no chart"[..], &chart(14, &[1; 14 * 12])] {
+            let (_dir, path) = temp_file("bad.chart", bytes);
+            let mut app = PunchCardApp::new(None);
+            app.pattern.set(0, 0, true);
+            app.import_path(path);
+            assert!(app.pattern.get(0, 0) && !app.pattern.get(0, 1));
+            assert_eq!(app.import, None);
+            assert!(app.status.as_deref().unwrap().starts_with("Cannot import"));
+        }
+    }
+
+    #[test]
+    fn a_narrow_chart_is_imported_only_after_the_user_agrees() {
+        let (_dir, path) = temp_file("narrow.chart", &chart(8, &[1; 8 * 12]));
         let mut app = PunchCardApp::new(None);
-        app.pattern.set(0, 0, true);
-        app.open_path(path);
-        assert!(app.pattern.get(0, 0));
-        assert!(app.status.as_deref().unwrap().starts_with("Cannot open"));
+        app.import_path(path.clone());
+        assert!(matches!(app.import, Some(ImportDialog::Narrow { .. })));
+        assert!(!app.pattern.get(0, 11));
+        app.cancel_import();
+        assert_eq!(app.import, None);
+        assert!(!app.pattern.get(0, 11));
+
+        app.import_path(path);
+        app.fill_narrow_chart();
+        assert_eq!(app.import, None);
+        assert!(!app.pattern.get(0, 3) && app.pattern.get(0, 4) && app.pattern.get(0, 11));
+        assert_eq!(app.file_stem().as_deref(), Some("narrow"));
+    }
+
+    #[test]
+    fn a_long_chart_offers_the_sheets_where_it_fits() {
+        // 60 rows + 4 loop rows: too long for the default A4 sheet.
+        let (_dir, path) = temp_file("long.chart", &chart(12, &[1; 12 * 60]));
+        let mut app = PunchCardApp::new(None);
+        app.import_path(path);
+        // The rows are never cut: the pattern is loaded, export stays off until the sheet fits.
+        assert_eq!(app.pattern.len(), 60);
+        assert!(!app.can_export());
+        let Some(ImportDialog::TooLong { sheets }) = app.import.clone() else {
+            panic!("no sheet dialog: {:?}", app.import);
+        };
+        assert!(sheets.iter().any(|s| s.name == "A3"));
+        assert!(!sheets.iter().any(|s| s.name == "A4"));
+        app.choose_sheet("A3");
+        assert_eq!(app.settings.sheet, "A3");
+        assert_eq!(app.import, None);
+        assert!(app.can_export());
+    }
+
+    #[test]
+    fn a_chart_too_long_for_every_sheet_is_kept_with_export_off() {
+        let (_dir, path) = temp_file("huge.chart", &chart(12, &[0; 12 * 500]));
+        let mut app = PunchCardApp::new(None);
+        app.import_path(path);
+        assert_eq!(app.pattern.len(), 500);
+        assert_eq!(
+            app.import,
+            Some(ImportDialog::TooLong { sheets: Vec::new() })
+        );
+        app.cancel_import();
+        assert_eq!(app.settings.sheet, "A4");
+        assert!(!app.can_export());
     }
 }

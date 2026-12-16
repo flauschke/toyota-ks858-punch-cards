@@ -81,6 +81,19 @@ pub fn row_status(pattern_rows: usize, with_loop: bool, max_total: Option<usize>
     }
 }
 
+/// The sheet formats on which the pattern fits, in the order of `SHEET_FORMATS`.
+pub fn sheets_that_fit(
+    pattern_rows: usize,
+    with_loop: bool,
+    margin: f64,
+    d: &CardDimensions,
+) -> Vec<SheetFormat> {
+    SHEET_FORMATS
+        .into_iter()
+        .filter(|sheet| row_status(pattern_rows, with_loop, max_total_rows(sheet, margin, d)).fits)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +162,27 @@ mod tests {
             }
         );
         assert!(!row_status(24, false, None).fits);
+    }
+
+    #[test]
+    fn sheets_that_fit_a_long_pattern() {
+        let d = CardDimensions::default();
+        // 60 pattern rows + 4 loop rows = 64 card rows: too long for A4 (57) and US Letter (53).
+        let names: Vec<&str> = sheets_that_fit(60, true, 5.0, &d)
+            .iter()
+            .map(|s| s.name)
+            .collect();
+        assert!(!names.contains(&"A4") && !names.contains(&"US Letter"));
+        assert!(names.contains(&"A3") && names.contains(&"Cutting mat 12 × 24 in"));
+        for sheet in sheets_that_fit(60, true, 5.0, &d) {
+            assert!(row_status(60, true, max_total_rows(&sheet, 5.0, &d)).fits);
+        }
+        // Without loop rows, 57 rows fit on A4.
+        assert!(
+            sheets_that_fit(57, false, 5.0, &d)
+                .iter()
+                .any(|s| s.name == "A4")
+        );
+        assert!(sheets_that_fit(500, true, 5.0, &d).is_empty());
     }
 }
