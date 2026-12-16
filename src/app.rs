@@ -12,7 +12,8 @@ use crate::geometry::{
     COLUMNS, CardDimensions, DEFAULT_PATTERN_ROWS, MIN_PATTERN_ROWS, card_length,
 };
 use crate::history::History;
-use crate::pattern::{Pattern, format_pattern, parse_pattern};
+use crate::pattern::{Pattern, Row, format_pattern, parse_pattern};
+use crate::pdf_writer::{PdfInfo, utc_date_today, write_pdf};
 use crate::settings::{AppSettings, load_from, save_to};
 use crate::sheet::{SHEET_FORMATS, max_pattern_rows, max_total_rows, row_status, sheet_by_name};
 
@@ -37,6 +38,7 @@ pub struct PunchCardApp {
     /// Free text saved with the pattern and printed on the PDF.
     notes: String,
     settings_open: bool,
+    pdf_dialog_open: bool,
     shown_title: String,
 }
 
@@ -64,6 +66,7 @@ impl PunchCardApp {
             test_all_positions: false,
             notes: String::new(),
             settings_open: false,
+            pdf_dialog_open: false,
             shown_title: String::new(),
         }
     }
@@ -171,7 +174,16 @@ impl PunchCardApp {
         }
     }
 
-    fn export(&mut self) {
+    /// The rows that go into an export: card rows, or all positions for the test option.
+    fn export_rows(&self) -> Vec<Row> {
+        let mut rows = self.pattern.card_rows(self.settings.loop_rows);
+        if self.test_all_positions {
+            rows.fill([true; COLUMNS]);
+        }
+        rows
+    }
+
+    fn export_dxf(&mut self) {
         if !self.can_export() {
             return;
         }
@@ -183,17 +195,65 @@ impl PunchCardApp {
         else {
             return;
         };
-        let mut rows = self.pattern.card_rows(self.settings.loop_rows);
-        if self.test_all_positions {
-            rows.fill([true; COLUMNS]);
-        }
         let options = DxfOptions {
             holes_as_polygons: self.settings.holes_as_polygons,
         };
         let sheet = sheet_by_name(&self.settings.sheet);
-        let text = write_dxf(&self.settings.dimensions, &rows, &sheet, options);
+        let text = write_dxf(
+            &self.settings.dimensions,
+            &self.export_rows(),
+            &sheet,
+            options,
+        );
         self.status = Some(match std::fs::write(&path, text) {
             Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => format!("Cannot export {}: {e}", path.display()),
+        });
+    }
+
+    fn export_pdf(&mut self) {
+        if !self.can_export() {
+            return;
+        }
+        let name = self.file_stem().unwrap_or_else(|| "punch-card".into()) + ".pdf";
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PDF", &["pdf"])
+            .set_file_name(name)
+            .save_file()
+        else {
+            return;
+        };
+        let info = PdfInfo {
+            file_name: self
+                .file_path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map_or("untitled".into(), |n| n.to_string_lossy().into_owned()),
+            date: utc_date_today(),
+            notes: self.notes.clone(),
+        };
+        let result = write_pdf(
+            &self.settings.dimensions,
+            &self.export_rows(),
+            self.pattern.len(),
+            &sheet_by_name(&self.settings.sheet),
+            self.settings.margin,
+            &info,
+        )
+        .and_then(|out| {
+            std::fs::write(&path, out.bytes)
+                .map(|()| out.notes_cut)
+                .map_err(|e| e.to_string())
+        });
+        self.status = Some(match result {
+            Ok(notes_cut) => {
+                let mut text =
+                    format!("Exported {}. Print at actual size (100 %).", path.display());
+                if notes_cut {
+                    text.push_str(" Notes were too long and were cut.");
+                }
+                text
+            }
             Err(e) => format!("Cannot export {}: {e}", path.display()),
         });
     }
@@ -244,7 +304,13 @@ impl PunchCardApp {
                 .add_enabled(self.can_export(), egui::Button::new("Export DXF…"))
                 .clicked()
             {
-                self.export();
+                self.export_dxf();
+            }
+            if ui
+                .add_enabled(self.can_export(), egui::Button::new("Export PDF…"))
+                .clicked()
+            {
+                self.pdf_dialog_open = true;
             }
             ui.separator();
             if ui
@@ -558,6 +624,41 @@ impl PunchCardApp {
         self.settings_open = open;
     }
 
+    /// Notes for the PDF, then the save dialog.
+    fn pdf_window(&mut self, ctx: &egui::Context) {
+        if !self.pdf_dialog_open {
+            return;
+        }
+        let mut open = true;
+        let mut choose_file = false;
+        let mut cancel = false;
+        egui::Window::new("Export PDF")
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.label("Notes (optional, printed next to the card):");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.notes)
+                        .desired_width(320.0)
+                        .desired_rows(8),
+                );
+                ui.label(
+                    RichText::new("Notes are saved with the pattern on Save.")
+                        .small()
+                        .weak(),
+                );
+                ui.horizontal(|ui| {
+                    choose_file = ui.button("Choose file…").clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        self.pdf_dialog_open = open && !choose_file && !cancel;
+        if choose_file {
+            self.export_pdf();
+        }
+    }
+
     fn persist_settings(&mut self, ui: &egui::Ui) {
         if self.settings == self.saved_settings || ui.input(|i| i.pointer.any_down()) {
             return;
@@ -675,6 +776,7 @@ impl eframe::App for PunchCardApp {
         egui::CentralPanel::default().show(ui, |ui| self.canvas(ui));
         let ctx = ui.ctx().clone();
         self.settings_window(&ctx);
+        self.pdf_window(&ctx);
         self.persist_settings(ui);
         self.update_title(ui);
     }
