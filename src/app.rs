@@ -40,7 +40,13 @@ pub struct PunchCardApp {
 
 impl PunchCardApp {
     pub fn new(settings_path: Option<PathBuf>) -> Self {
-        let settings = settings_path.as_deref().map(load_from).unwrap_or_default();
+        let (settings, warnings) = settings_path.as_deref().map(load_from).unwrap_or_default();
+        let status = (!warnings.is_empty()).then(|| {
+            format!(
+                "Settings file problems (copy saved as settings.toml.bak): {}",
+                warnings.join("; ")
+            )
+        });
         Self {
             saved_settings: settings.clone(),
             settings,
@@ -52,7 +58,7 @@ impl PunchCardApp {
             pan: Vec2::ZERO,
             drag: None,
             menu_row: None,
-            status: None,
+            status,
             test_all_positions: false,
             settings_open: false,
             shown_title: String::new(),

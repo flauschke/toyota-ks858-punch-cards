@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
+use toml::{Table, Value};
 
 use crate::geometry::CardDimensions;
 
@@ -39,15 +40,63 @@ pub fn default_path() -> Option<PathBuf> {
     )
 }
 
-/// Missing values take their defaults. A missing or unreadable file gives the defaults.
-pub fn load_from(path: &Path) -> AppSettings {
+/// Reads the settings file key by key: a missing or bad value takes its default,
+/// the good values are kept. The strings describe each value that was not used.
+/// When there is a problem, the file is copied to `<name>.bak` first, because the
+/// app writes the settings back on the next change.
+pub fn load_from(path: &Path) -> (AppSettings, Vec<String>) {
+    let defaults = AppSettings::default();
     let Ok(text) = std::fs::read_to_string(path) else {
-        return AppSettings::default();
+        return (defaults, vec![]);
     };
-    toml::from_str(&text).unwrap_or_else(|e| {
-        eprintln!("settings file {} ignored: {e}", path.display());
-        AppSettings::default()
-    })
+    let mut warnings = Vec::new();
+    let settings = match text.parse::<Table>() {
+        Ok(user) => {
+            let mut merged = Table::try_from(&defaults).expect("default settings serialize");
+            merge(&mut merged, &user, "", &mut warnings);
+            merged.try_into().unwrap_or_else(|e| {
+                warnings.push(format!("settings ignored: {e}"));
+                defaults
+            })
+        }
+        Err(e) => {
+            warnings.push(format!(
+                "settings file is not valid TOML, defaults used: {e}"
+            ));
+            defaults
+        }
+    };
+    if !warnings.is_empty() {
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".bak");
+        if let Err(e) = std::fs::copy(path, &backup) {
+            warnings.push(format!("cannot back up the settings file: {e}"));
+        }
+    }
+    (settings, warnings)
+}
+
+/// Copies each value of `user` into `base` when `base` has that key with the same
+/// type (an integer is accepted for a float). Unknown keys are ignored.
+fn merge(base: &mut Table, user: &Table, prefix: &str, warnings: &mut Vec<String>) {
+    for (key, value) in user {
+        let name = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match (base.get_mut(key), value) {
+            (Some(Value::Table(b)), Value::Table(u)) => merge(b, u, &name, warnings),
+            (Some(Value::Float(b)), Value::Integer(i)) => *b = *i as f64,
+            (Some(b), v)
+                if !b.is_table() && std::mem::discriminant(b) == std::mem::discriminant(v) =>
+            {
+                *b = v.clone();
+            }
+            (Some(_), _) => warnings.push(format!("{name}: wrong type, default used")),
+            (None, _) => {}
+        }
+    }
 }
 
 /// Writes the file; creates its directory if needed.
@@ -87,7 +136,7 @@ mod tests {
             ..AppSettings::default()
         };
         save_to(&path, &s).unwrap();
-        assert_eq!(load_from(&path), s);
+        assert_eq!(load_from(&path), (s, vec![]));
     }
 
     #[test]
@@ -95,7 +144,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
         std::fs::write(&path, "margin = 8.0\n[dimensions]\nrow_pitch = 4.97\n").unwrap();
-        let s = load_from(&path);
+        let (s, warnings) = load_from(&path);
+        assert!(warnings.is_empty());
         assert_eq!(
             (s.margin, s.dimensions.row_pitch, s.dimensions.width),
             (8.0, 4.97, 142.0)
@@ -103,11 +153,38 @@ mod tests {
     }
 
     #[test]
-    fn broken_or_missing_file_gives_defaults() {
+    fn missing_file_gives_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.toml");
-        assert_eq!(load_from(&path), AppSettings::default());
-        std::fs::write(&path, "margin = \"lots\"\n{{{").unwrap();
-        assert_eq!(load_from(&path), AppSettings::default());
+        assert_eq!(load_from(&path), (AppSettings::default(), vec![]));
+    }
+
+    #[test]
+    fn one_bad_value_keeps_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let text = "margin = 8\nsheet = 3\n[dimensions]\nrow_pitch = 4.97\nwidth = \"x\"\n";
+        std::fs::write(&path, text).unwrap();
+        let (s, warnings) = load_from(&path);
+        assert_eq!((s.margin, s.sheet.as_str()), (8.0, "A4"));
+        assert_eq!((s.dimensions.row_pitch, s.dimensions.width), (4.97, 142.0));
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings.iter().any(|w| w.starts_with("sheet:")));
+        assert!(warnings.iter().any(|w| w.starts_with("dimensions.width:")));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("settings.toml.bak")).unwrap(),
+            text
+        );
+    }
+
+    #[test]
+    fn broken_syntax_gives_defaults_and_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::write(&path, "margin = 8.0\n{{{").unwrap();
+        let (s, warnings) = load_from(&path);
+        assert_eq!(s, AppSettings::default());
+        assert_eq!(warnings.len(), 1);
+        assert!(dir.path().join("settings.toml.bak").exists());
     }
 }
