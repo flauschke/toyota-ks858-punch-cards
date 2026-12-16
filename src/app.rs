@@ -913,6 +913,19 @@ impl PunchCardApp {
                             .small()
                             .weak(),
                         );
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            &mut settings.use_x11,
+                            "Use X11 (enables drag and drop on Wayland)",
+                        );
+                        ui.label(
+                            RichText::new(
+                                "Wayland sessions only. Takes effect after a restart. Turn it \
+                                 off if the window looks blurry.",
+                            )
+                            .small()
+                            .weak(),
+                        );
                     });
             });
         self.settings_open = open;

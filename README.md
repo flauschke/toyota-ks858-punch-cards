@@ -50,7 +50,10 @@ The binary is `target/release/knitting-punch-cards`.
 - **Settings…** holds all card dimensions. The defaults come from a real KS858 card. Check them
   with a test print before you cut your first card.
 - **Drag a file onto the window** to open it: a `.punch` pattern opens, a StichArt `.chart` is
-  imported.
+  imported. In a Wayland session this needs **Settings… → Desktop → Use X11** (on by default):
+  the window library supports drag and drop only on X11, so the app then runs through XWayland.
+  If the window looks blurry with your display scaling, turn the setting off and restart the
+  app; drag and drop then does not work, Open… and double-click still do.
 - **Unsaved changes:** the window title shows `*`. Before New, Open, Import, dropping a file or
   closing the window, the app asks whether to save them.
 

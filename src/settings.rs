@@ -19,6 +19,9 @@ pub struct AppSettings {
     pub holes_as_polygons: bool,
     /// Ask GitHub for a newer release at launch (release builds only).
     pub check_updates: bool,
+    /// In a Wayland session, run through XWayland (X11): only X11 gives drag and drop.
+    /// Read at start.
+    pub use_x11: bool,
 }
 
 impl Default for AppSettings {
@@ -30,6 +33,7 @@ impl Default for AppSettings {
             loop_rows: true,
             holes_as_polygons: false,
             check_updates: true,
+            use_x11: true,
         }
     }
 }
@@ -213,5 +217,18 @@ mod tests {
         std::fs::write(&path, "sheet = \"A3\"\n").unwrap();
         let (loaded, _) = load_from(&path);
         assert!(loaded.check_updates);
+    }
+
+    #[test]
+    fn use_x11_defaults_to_on_and_round_trips() {
+        assert!(AppSettings::default().use_x11);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        let s = AppSettings {
+            use_x11: false,
+            ..Default::default()
+        };
+        save_to(&path, &s).unwrap();
+        assert!(!load_from(&path).0.use_x11);
     }
 }

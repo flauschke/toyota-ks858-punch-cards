@@ -56,6 +56,13 @@ const ICON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 
 </svg>
 "##;
 
+/// `true` if the app should open its window through X11 (XWayland) instead of Wayland. Only in
+/// a Wayland session with an X server, and only with the setting on: winit supports drag and
+/// drop only on X11. Without an X server the app stays on Wayland, so it always starts.
+pub fn force_x11(setting: bool, x_server: bool, wayland_session: bool) -> bool {
+    setting && x_server && wayland_session
+}
+
 /// The user's data directory (`$XDG_DATA_HOME`, normally `~/.local/share`).
 pub fn data_home() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.data_dir().to_path_buf())
@@ -216,5 +223,16 @@ mod tests {
             std::fs::read_to_string(dir.path().join("applications/knitting-punch-cards.desktop"))
                 .unwrap();
         assert!(entry.contains("\"/new/path\"") && !entry.contains("/old/path"));
+    }
+
+    #[test]
+    fn x11_only_on_wayland_with_an_x_server_and_the_setting_on() {
+        // Wayland session with XWayland: the setting decides.
+        assert!(force_x11(true, true, true));
+        assert!(!force_x11(false, true, true));
+        // No X server: Wayland, so the app still starts.
+        assert!(!force_x11(true, false, true));
+        // X11 session: winit uses X11 anyway.
+        assert!(!force_x11(true, true, false));
     }
 }
