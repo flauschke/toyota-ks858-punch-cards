@@ -100,6 +100,8 @@ pub fn format_pattern(p: &Pattern) -> String {
 /// Reads a pattern file. The `bool` is `true` when empty rows were added to reach
 /// `MIN_PATTERN_ROWS`. Blank lines and lines starting with `#` are ignored.
 pub fn parse_pattern(text: &str) -> Result<(Pattern, bool), String> {
+    // Editors on Windows may start the file with a UTF-8 byte order mark.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut rows = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -201,6 +203,13 @@ mod tests {
         assert!(padded);
         assert_eq!(p.len(), 12);
         assert!(p.get(0, 0) && !p.get(1, 0));
+    }
+
+    #[test]
+    fn parse_accepts_utf8_bom() {
+        let text = "\u{feff}# KS858 punch card pattern, X = hole\nX...........\n";
+        let (p, _) = parse_pattern(text).unwrap();
+        assert!(p.get(0, 0));
     }
 
     #[test]
