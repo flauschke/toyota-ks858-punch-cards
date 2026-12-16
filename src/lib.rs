@@ -9,3 +9,4 @@ pub mod pdf_text;
 pub mod pdf_writer;
 pub mod settings;
 pub mod sheet;
+pub mod updater;
