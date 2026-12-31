@@ -802,9 +802,18 @@ impl PunchCardApp {
         });
 
         ui.separator();
-        if ui.button("Clear all").clicked() {
-            self.change(Pattern::clear);
-        }
+        ui.horizontal(|ui| {
+            if ui.button("Clear all").clicked() {
+                self.change(Pattern::clear);
+            }
+            if ui
+                .button("Invert")
+                .on_hover_text("Punched positions become empty, empty positions become punched.")
+                .clicked()
+            {
+                self.change(Pattern::invert);
+            }
+        });
         ui.checkbox(&mut self.test_all_positions, "Test: all positions");
         ui.label(
             RichText::new("Export only, for a pen test plot on paper.")
@@ -1705,6 +1714,55 @@ mod tests {
         let mut text = String::new();
         shortcut_frame(&ctx, &mut app, &mut text, vec![ctrl_z()], false);
         assert!(!app.pattern.get(0, 0));
+    }
+
+    /// Runs one headless frame of the side panel. Gives the centre of the text `label`.
+    fn side_panel_frame(
+        ctx: &egui::Context,
+        app: &mut PunchCardApp,
+        label: &str,
+        events: Vec<Event>,
+    ) -> Option<Pos2> {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.side_panel(ui));
+        output.textures_delta.clear();
+        output.shapes.iter().find_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == label => {
+                Some(t.visual_bounding_rect().center())
+            }
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn invert_button_inverts_the_pattern_as_one_undo_step() {
+        let ctx = egui::Context::default();
+        let mut app = PunchCardApp::new(None);
+        app.change(|p| p.set(0, 0, true));
+        let before = app.pattern.clone();
+        side_panel_frame(&ctx, &mut app, "Invert", vec![]);
+        let pos = side_panel_frame(&ctx, &mut app, "Invert", vec![]).expect("no Invert button");
+        for pressed in [true, false] {
+            let click = Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            side_panel_frame(
+                &ctx,
+                &mut app,
+                "Invert",
+                vec![Event::PointerMoved(pos), click],
+            );
+        }
+        assert!(!app.pattern.get(0, 0) && app.pattern.get(0, 1));
+        app.undo();
+        assert_eq!(app.pattern, before);
     }
 
     fn some_update() -> Update {

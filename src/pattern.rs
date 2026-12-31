@@ -77,6 +77,13 @@ impl Pattern {
         self.rows.fill([false; COLUMNS]);
     }
 
+    /// Swaps holes and empty positions in all rows.
+    pub fn invert(&mut self) {
+        for cell in self.rows.iter_mut().flatten() {
+            *cell = !*cell;
+        }
+    }
+
     /// The rows on the card: the pattern, plus copies of rows 1–4 with `with_loop`.
     pub fn card_rows(&self, with_loop: bool) -> Vec<Row> {
         let mut rows = self.rows.clone();
@@ -328,6 +335,21 @@ mod tests {
         assert_eq!(c.len(), 16);
         assert_eq!(&c[12..16], &p.rows()[0..4]);
         assert_eq!(p.card_rows(false), p.rows().to_vec());
+    }
+
+    #[test]
+    fn invert_swaps_holes_and_empty_positions() {
+        let mut p = Pattern::new(12);
+        p.set(0, 0, true);
+        p.set(11, 11, true);
+        let before = p.clone();
+        p.invert();
+        assert_eq!(p.len(), 12);
+        for row in 0..p.len() {
+            for col in 0..COLUMNS {
+                assert_eq!(p.get(row, col), !before.get(row, col), "{row}/{col}");
+            }
+        }
     }
 
     #[test]

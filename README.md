@@ -45,6 +45,8 @@ The binary is `target/release/knitting-punch-cards`.
 
 - **Click** a position to punch or clear it. **Drag** to paint.
 - **Right-click** a row to insert or delete a row.
+- **Invert** swaps punched and empty positions in the whole pattern. **Clear all** removes all
+  pattern holes.
 - **Mouse wheel** zooms, **middle-drag** pans.
 - **Loop** (on by default) adds rows 1–4 again at the bottom, so you can join the card into a
   loop.
